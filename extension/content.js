@@ -538,10 +538,18 @@
       convParcial = item;
     } else {
       convUltimoFinal = Math.max(convUltimoFinal, item.seq);
+      item.t = Date.now();
       convHist.push(item); convHist.sort((a, b) => a.seq - b.seq); convHist = convHist.slice(-2);
       if (convParcial && convParcial.seq <= item.seq) convParcial = null;
     }
-    const lineas = [...convHist, ...(convParcial ? [convParcial] : [])].slice(-2);
+    let lineas = [...convHist, ...(convParcial ? [convParcial] : [])].slice(-2);
+    if (modoCorrido) {
+      // una sola línea que fluye: últimas frases terminadas + lo que se está diciendo, máx. ~16 palabras
+      const recientes = convHist.filter(h => Date.now() - (h.t || 0) < 6000).map(h => h.texto);
+      const texto = [...recientes, convParcial ? convParcial.texto : ""].join(" ").replace(/\s+/g, " ").trim();
+      const pal = texto.split(" ");
+      lineas = texto ? [{ texto: (pal.length > 16 ? "… " : "") + pal.slice(-16).join(" "), parcial: !!convParcial }] : [];
+    }
     subsCaja.textContent = "";
     lineas.forEach((l, i) => {
       const fila = document.createElement("div"); fila.className = "filaconv" + (i < lineas.length - 1 ? " vieja" : "");
@@ -668,7 +676,7 @@
   }
 
   // ---- separar hablantes: tono (F0), timbre (centroide) y brillo de cada tramo de voz
-  let modoVoces = false, ultimoModoVoces = false;
+  let modoVoces = false, ultimoModoVoces = false, modoCorrido = false, modoCorridoUltimo = false;
   let ctxAnalisis = null, tAnalisis = null, marcos = [], hablantes = [], hablanteActual = 0;
   let inicioTramo = 0, cambioDetectado = false, tCambio = 0;
   const mediana = a => { const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
@@ -858,7 +866,7 @@
     const enCurso = [pendiente, d.buffer_transcription || ""].join(" ").replace(/\s+/g, " ").trim();
     if (!ordenadoGlobal() && enCurso) mostrarFraseLocal(enCurso, pendHab, false);
   }
-  const ordenadoGlobal = () => conf.estiloSubs !== "inmediato";
+  const ordenadoGlobal = () => conf.estiloSubs !== "inmediato" && !modoCorrido;
 
   async function iniciarLocal() {
     wlkVistas = 0; wlkUltimoHab = 1;
@@ -886,11 +894,11 @@
   }
   function errorLocal(motivo) {
     if (!vozActiva || forzarChrome) return;
-    const modo = modoVoces;
+    const modo = modoVoces, corr = modoCorrido;
     aviso(`⚠️ ${motivo || "El motor local no responde."} Uso el motor de Chrome mientras tanto.<br>Para el motor local: ejecuta <b>Iniciar_Subtitulos.bat</b> (Música › SubtitulosIA).`, 9000, true);
     desactivarVoz(true);
     forzarChrome = true;              // dura hasta que apagues y vuelvas a encender 🎤/👥
-    activarVoz(null, modo);
+    activarVoz(null, modo, corr);
   }
 
   async function iniciarReconocimiento() {
@@ -908,7 +916,7 @@
     // ---- armado de frases: "ordenado" (frase completa de una vez, como YouTube) o "inmediato"
     const offsets = new Map();
     let pend = null, tPausa = null;            // pend = {j, pal, off, desde} texto aún no mostrado como frase
-    const ordenado = () => conf.estiloSubs !== "inmediato";
+    const ordenado = () => conf.estiloSubs !== "inmediato" && !modoCorrido;
     const maxPal = () => ordenado() ? 8 : MAX_PALABRAS;
     function cerrarFrase(j, pal, desde, hasta, cierre) {
       const texto = pal.slice(desde, hasta).join(" ");
@@ -972,8 +980,9 @@
     catch (err) { aviso("⚠️ No se pudo iniciar el reconocimiento de voz: " + err.message, 6000); desactivarVoz(true); }
   }
 
-  async function activarVoz(flujo, voces = ultimoModoVoces) {
+  async function activarVoz(flujo, voces = ultimoModoVoces, corrido = modoCorridoUltimo) {
     modoVoces = ultimoModoVoces = !!voces;
+    modoCorrido = modoCorridoUltimo = !!corrido && !voces;
     if (!SR && !usarLocal()) { aviso("Tu navegador no tiene reconocimiento de voz. Usa el Subtitulado instantáneo de Chrome (⚙️).", 6000); return; }
     if (!usarLocal() && !("processLocally" in SR.prototype)) {
       aviso("Tu Chrome necesita actualizarse para escuchar videos (chrome://settings/help). Mientras tanto usa el Subtitulado instantáneo (⚙️).", 8000, true);
@@ -990,7 +999,7 @@
       if (!videoVoz) { aviso("No hay videos en esta página.", 2500); return; }
       if (videoVoz.paused) {
         aviso("▶️ Reproduce el video y empezaré a escucharlo…", 3500);
-        videoVoz.addEventListener("playing", () => { if (!vozActiva) activarVoz(null, voces); }, { once: true });
+        videoVoz.addEventListener("playing", () => { if (!vozActiva) activarVoz(null, voces, corrido); }, { once: true });
         return;
       }
       try {
@@ -1007,7 +1016,7 @@
     convHist = []; convParcial = null;
     actualizarEstado();
     if (modoVoces && !usarLocal()) { inicioTramo = Date.now(); iniciarAnalisis(pistaVoz); }
-    aviso(`${usarLocal() ? "🖥️ Motor local · " : ""}${modoVoces ? (usarLocal() ? "👥 Separando voces" : `👥 Separando ${conf.numVoces} voces`) : "🎤 Escuchando el video"} (${conf.idiomaVoz.split("-")[0]} → ${conf.idioma})…`, 3000);
+    aviso(`${usarLocal() ? "🖥️ Motor local · " : ""}${modoVoces ? (usarLocal() ? "👥 Separando voces" : `👥 Separando ${conf.numVoces} voces`) : modoCorrido ? "💬 Subtítulo corrido" : "🎤 Escuchando el video"} (${conf.idiomaVoz.split("-")[0]} → ${conf.idioma})…`, 3000);
     iniciarReconocimiento();
     clearInterval(vigilante);
     vigilante = setInterval(() => {
@@ -1023,7 +1032,7 @@
   }
 
   function desactivarVoz(silencio) {
-    vozActiva = false; modoVoces = false; actualizarEstado();
+    vozActiva = false; modoVoces = false; modoCorrido = false; actualizarEstado();
     if (!silencio) forzarChrome = false;
     detenerAnalisis();
     clearInterval(vigilante); clearTimeout(tParcial); tParcial = null;
@@ -1036,14 +1045,19 @@
     if (!silencio) aviso("Subtítulos generados: apagados", 1200);
   }
   const alternarVoz = () => {
-    if (vozActiva && !modoVoces) return desactivarVoz();
+    if (vozActiva && !modoVoces && !modoCorrido) return desactivarVoz();
     if (vozActiva) desactivarVoz(true);
-    activarVoz(null, false);
+    activarVoz(null, false, false);
+  };
+  const alternarCorrido = () => {
+    if (vozActiva && modoCorrido) return desactivarVoz();
+    if (vozActiva) desactivarVoz(true);
+    activarVoz(null, false, true);
   };
   const alternarVoces = () => {
     if (vozActiva && modoVoces) return desactivarVoz();
     if (vozActiva) desactivarVoz(true);
-    activarVoz(null, true);
+    activarVoz(null, true, false);
   };
 
   async function vozDesdePestana(streamId) {
@@ -1136,6 +1150,7 @@
       <div class="op" id="op-img"><button title="Alt+I">✋</button><span class="etq">Traducir imágenes<small>Activo · desliza la página</small></span></div>
       <div class="op" id="op-video"><button>🎬</button><span class="etq">Video con subtítulos<small>Activo</small></span></div>
       <div class="op" id="op-voz"><button title="Alt+V: escuchar toda la pestaña">🎤</button><span class="etq">Video sin subtítulos<small>Escuchando el audio…</small></span></div>
+      <div class="op" id="op-corrido"><button>💬</button><span class="etq">Video corrido (1 línea)<small>Escuchando el audio…</small></span></div>
       <div class="op" id="op-voces"><button>👥</button><span class="etq">Varias voces<small>Separando P1, P2…</small></span>
         <div class="selector" id="sel-voces">
           <div class="st">¿Cuántas personas hablan?</div>
@@ -1186,7 +1201,7 @@
 
   const $ = id => sombra.getElementById(id);
   const zona = $("zona"), bolita = $("bolita"), menu = $("menu"), cajaAviso = $("aviso");
-  const opPagina = $("op-pagina"), opImg = $("op-img"), opVideo = $("op-video"), opVoz = $("op-voz"), opVoces = $("op-voces");
+  const opPagina = $("op-pagina"), opImg = $("op-img"), opVideo = $("op-video"), opVoz = $("op-voz"), opVoces = $("op-voces"), opCorrido = $("op-corrido");
 
   let tAviso = null;
   function aviso(html, ms = 2000, interactivo = false) {
@@ -1201,7 +1216,8 @@
     opPagina.classList.toggle("on", paginaActiva);
     opImg.classList.toggle("on", imagenesActivo);
     opVideo.classList.toggle("on", videoActivo);
-    opVoz.classList.toggle("on", vozActiva && !modoVoces);
+    opVoz.classList.toggle("on", vozActiva && !modoVoces && !modoCorrido);
+    opCorrido.classList.toggle("on", vozActiva && modoCorrido);
     opVoces.classList.toggle("on", vozActiva && modoVoces);
     bolita.classList.toggle("algo", paginaActiva || imagenesActivo || videoActivo || vozActiva);
   }
@@ -1258,6 +1274,7 @@
   alClic(opImg, alternarImagenes);
   alClic(opVideo, alternarVideo);
   alClic(opVoz, alternarVoz);
+  alClic(opCorrido, alternarCorrido);
   // Varias voces: primero preguntar cuántas personas hablan
   const selN = $("sel-n");
   opVoces.querySelector(":scope > button").addEventListener("click", e => { e.stopPropagation(); clicVoces(); });
@@ -1316,7 +1333,7 @@
   $("m-motor").addEventListener("change", e => { conf.motor = e.target.value; chromeDeshabilitado = false; cache.clear(); guardarConf(); });
   $("m-motorvoz").addEventListener("change", e => {
     conf.motorVoz = e.target.value; guardarConf();
-    if (vozActiva) { const v = modoVoces; desactivarVoz(true); activarVoz(null, v); }
+    if (vozActiva) { const v = modoVoces, c = modoCorrido; desactivarVoz(true); activarVoz(null, v, c); }
     if (conf.motorVoz === "local") aviso("Motor local: ejecuta <b>Iniciar_Subtitulos.bat</b> (Música › SubtitulosIA) antes de usar 🎤 o 👥.", 5000, true);
   });
   $("m-estilo").addEventListener("change", e => { conf.estiloSubs = e.target.value; guardarConf(); });
