@@ -103,12 +103,25 @@ async function enviarATab(tab, mensaje) {
   try { await chrome.tabs.sendMessage(tab.id, mensaje); } catch (e) { /* página sin content script (chrome://, tienda) */ }
 }
 
+// Plan B para videos sin subtítulos: capturar el audio de toda la pestaña.
+// Chrome solo lo permite después de un atajo, el icono o el menú contextual de la extensión.
+async function capturarPestana(tab) {
+  if (!tab || !tab.id) return;
+  try {
+    const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id, consumerTabId: tab.id });
+    enviarATab(tab, { tipo: "voz-pestana", streamId });
+  } catch (e) {
+    enviarATab(tab, { tipo: "voz-error", error: "No se pudo capturar la pestaña: " + (e.message || e) });
+  }
+}
+
 chrome.action.onClicked.addListener(tab => enviarATab(tab, { tipo: "alternar-bolita" }));
 
 chrome.commands.onCommand.addListener(async comando => {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (comando === "traducir-pagina") enviarATab(tab, { tipo: "alternar-traduccion" });
   if (comando === "traducir-imagenes") enviarATab(tab, { tipo: "alternar-imagenes" });
+  if (comando === "subtitulos-pestana") capturarPestana(tab);
 });
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -116,11 +129,13 @@ chrome.runtime.onInstalled.addListener(() => {
     chrome.contextMenus.create({ id: "tf-pagina", title: "Traducir / ver original", contexts: ["page", "selection", "link"] });
     chrome.contextMenus.create({ id: "tf-imagen", title: "Traducir el texto de esta imagen", contexts: ["image"] });
     chrome.contextMenus.create({ id: "tf-seleccion", title: "Traducir selección: “%s”", contexts: ["selection"] });
+    chrome.contextMenus.create({ id: "tf-voz", title: "Generar subtítulos escuchando esta pestaña", contexts: ["page", "video", "audio"] });
   });
 });
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === "tf-pagina") enviarATab(tab, { tipo: "alternar-traduccion" });
   if (info.menuItemId === "tf-imagen") enviarATab(tab, { tipo: "traducir-imagen", src: info.srcUrl });
+  if (info.menuItemId === "tf-voz") capturarPestana(tab);
   if (info.menuItemId === "tf-seleccion") enviarATab(tab, { tipo: "traducir-seleccion", texto: info.selectionText });
 });

@@ -7,7 +7,7 @@
 
   // =============================================================== configuración
   const HOST = location.hostname;
-  const CONF_DEF = { idioma: "es", idiomaOCR: "eng", motor: "auto", siempre: [], ocultos: [], visible: true };
+  const CONF_DEF = { idioma: "es", idiomaOCR: "eng", idiomaVoz: "en-US", verOriginal: false, motor: "auto", siempre: [], ocultos: [], visible: true };
   let conf = { ...CONF_DEF };
   const IDIOMAS = [["es", "Español"], ["en", "Inglés"], ["pt", "Portugués"], ["fr", "Francés"], ["it", "Italiano"],
     ["de", "Alemán"], ["ja", "Japonés"], ["ko", "Coreano"], ["zh", "Chino"], ["ru", "Ruso"]];
@@ -238,7 +238,7 @@
   async function traducirPagina() {
     if (paginaActiva) return;
     paginaActiva = true;
-    bolita.classList.add("activa");
+    actualizarEstado();
     aviso("Traduciendo la página…", 1800);
     escanear(document.body);
     mo.observe(document.body, { childList: true, subtree: true, characterData: true });
@@ -262,7 +262,7 @@
     });
     attrsOrig.clear();
     if (tituloOriginal) document.title = tituloOriginal;
-    bolita.classList.remove("activa");
+    actualizarEstado();
     estadoCarga();
     aviso("Texto original", 1200);
   }
@@ -461,26 +461,22 @@
         const r = img.getBoundingClientRect();
         Object.assign(m.style, { left: r.left + sx + 8 + "px", top: r.top + sy + 8 + "px" });
       });
-      subtitulosGenericos.forEach((s, v) => {
-        const r = v.getBoundingClientRect();
-        Object.assign(s.style, { left: r.left + sx + "px", width: r.width + "px", top: r.bottom + sy - 70 + "px" });
-      });
     });
   }
   addEventListener("scroll", () => posicionar(), { passive: true, capture: true });
   addEventListener("resize", () => posicionar(true), { passive: true });
-  setInterval(() => { if (capas.size || marcas.size || subtitulosGenericos.size) posicionar(); }, 600);
+  setInterval(() => { if (capas.size || marcas.size) posicionar(); }, 600);
 
   function activarImagenes() {
     imagenesActivo = true;
-    satManito.classList.add("on"); bolita.classList.add("manito");
+    actualizarEstado();
     document.querySelectorAll("img").forEach(i => ioImg.observe(i));
     moImg.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["src", "srcset"] });
     aviso("✋ Traducción de imágenes activada: desliza y las imágenes se traducen solas", 3500);
   }
   function desactivarImagenes() {
     imagenesActivo = false;
-    satManito.classList.remove("on"); bolita.classList.remove("manito");
+    actualizarEstado();
     ioImg.disconnect(); moImg.disconnect(); colaImg.length = 0;
     quitarTodasLasCapas();
     aviso("Imágenes en original", 1200);
@@ -488,22 +484,66 @@
   const alternarImagenes = () => imagenesActivo ? desactivarImagenes() : activarImagenes();
 
   // =============================================================== subtítulos de video
-  let videoActivo = false, moYT = null;
-  const subtitulosGenericos = new Map();   // video -> div
-  const ytOriginal = new WeakMap(), ytAplicado = new WeakMap();
+  // Capa propia de subtítulos: sigue al video y también funciona en pantalla completa
+  const subsRaiz = document.createElement("div");
+  subsRaiz.id = "tf-subs";
+  const subsSombra = subsRaiz.attachShadow({ mode: "open" });
+  ponerHTML(subsSombra, `<style>
+    :host { all: initial; }
+    .caja { position: fixed; z-index: 2147483647; pointer-events: none; display: none; text-align: center; }
+    .caja.ver { display: block; }
+    .linea { display: inline-block; max-width: 92%; background: rgba(8,8,8,.84); color: #fff; border-radius: 9px; padding: 5px 14px 6px;
+      font: 600 clamp(15px, 2.1vw, 28px)/1.3 "Segoe UI", system-ui, sans-serif; text-shadow: 0 1px 2px #000; }
+    .linea.parcial { color: #e5e7eb; }
+    .orig { display: block; margin-top: 3px; font: 500 clamp(11px, 1.2vw, 15px)/1.3 "Segoe UI", system-ui, sans-serif; color: #cbd5e1; opacity: .9; }
+  </style><div class="caja" id="caja"><span class="linea" id="linea"></span></div>`);
+  const subsCaja = subsSombra.getElementById("caja"), subsLinea = subsSombra.getElementById("linea");
+  document.documentElement.appendChild(subsRaiz);
+  let videoSubs = null, tOcultarSub = null, rafSubs = 0;
 
+  function mostrarSubtitulo(video, texto, original, parcial) {
+    videoSubs = video;
+    subsLinea.textContent = texto;
+    subsLinea.classList.toggle("parcial", !!parcial);
+    if (original && conf.verOriginal) {
+      const o = document.createElement("span"); o.className = "orig"; o.textContent = original; subsLinea.appendChild(o);
+    }
+    subsCaja.classList.add("ver");
+    clearTimeout(tOcultarSub);
+    tOcultarSub = setTimeout(ocultarSubtitulo, parcial ? 6000 : 4500);
+    seguirVideo();
+  }
+  function ocultarSubtitulo() { subsCaja.classList.remove("ver"); }
+  function seguirVideo() {
+    if (rafSubs) return;
+    const paso = () => {
+      rafSubs = 0;
+      if (!subsCaja.classList.contains("ver") || !videoSubs) return;
+      const fs = document.fullscreenElement;
+      const padre = fs && !fs.contains(subsRaiz) ? fs : (!fs && subsRaiz.parentNode !== document.documentElement ? document.documentElement : null);
+      if (padre) padre.appendChild(subsRaiz);
+      const r = videoSubs.getBoundingClientRect();
+      Object.assign(subsCaja.style, { left: r.left + "px", width: r.width + "px", bottom: Math.max(innerHeight - r.bottom + r.height * 0.1, 8) + "px" });
+      rafSubs = requestAnimationFrame(paso);
+    };
+    rafSubs = requestAnimationFrame(paso);
+  }
+
+  // ---------- 1) video CON subtítulos: traducir los existentes
+  let videoActivo = false, moYT = null;
+  const pistasGenericas = new Map();   // video -> pista
+  const ytOriginal = new WeakMap(), ytAplicado = new WeakMap();
   const esYouTube = () => /(^|\.)youtube\.com$/.test(HOST);
 
   async function traducirSegmentosYT() {
-    const segs = [...document.querySelectorAll(".ytp-caption-segment")]
-      .filter(s => ytAplicado.get(s) !== s.textContent);
+    const segs = [...document.querySelectorAll(".ytp-caption-segment")].filter(s => ytAplicado.get(s) !== s.textContent);
     if (!segs.length) return;
     segs.forEach(s => ytOriginal.set(s, s.textContent));
-    const textos = segs.map(s => s.textContent.trim()).filter(Boolean);
+    const textos = [...new Set(segs.map(s => s.textContent.trim()).filter(Boolean))];
     if (!textos.length) return;
     try {
-      const trad = await traducirLote([...new Set(textos)]);
-      const dic = new Map([...new Set(textos)].map((t, i) => [t, trad[i]]));
+      const trad = await traducirLote(textos);
+      const dic = new Map(textos.map((t, i) => [t, trad[i]]));
       segs.forEach(s => {
         const t = dic.get((ytOriginal.get(s) || "").trim());
         if (t && s.isConnected && s.textContent === ytOriginal.get(s)) { s.textContent = t; ytAplicado.set(s, t); }
@@ -514,154 +554,291 @@
   function activarYouTube() {
     const boton = document.querySelector(".ytp-subtitles-button");
     if (!boton) { aviso("Abre un video para traducir sus subtítulos.", 3000); return false; }
-    if (boton.getAttribute("aria-pressed") === "false") boton.click();
     if (boton.style.display === "none" || boton.getAttribute("aria-disabled") === "true") {
-      ofrecerSubtitulosChrome("Este video no tiene subtítulos.");
+      aviso("Este video no tiene subtítulos. Usa <b>🎤 Video sin subtítulos</b>.", 5000, true);
       return false;
     }
-    const raiz = document.querySelector("#movie_player") || document.body;
+    if (boton.getAttribute("aria-pressed") === "false") boton.click();
     moYT = new MutationObserver(() => traducirSegmentosYT());
-    moYT.observe(raiz, { childList: true, subtree: true, characterData: true });
+    moYT.observe(document.querySelector("#movie_player") || document.body, { childList: true, subtree: true, characterData: true });
     traducirSegmentosYT();
     return true;
   }
 
   function activarVideosGenericos() {
-    const videos = [...document.querySelectorAll("video")];
     let alguno = false;
-    videos.forEach(v => {
+    document.querySelectorAll("video").forEach(v => {
       const pista = [...v.textTracks].find(t => t.kind === "subtitles" || t.kind === "captions");
       if (!pista) return;
       alguno = true;
       pista.mode = "hidden";
-      const div = document.createElement("div");
-      div.className = "sub";
-      contenedorCapa.appendChild(div);
-      subtitulosGenericos.set(v, div);
+      pistasGenericas.set(v, pista);
       pista.oncuechange = async () => {
         const textos = [...(pista.activeCues || [])].map(c => (c.text || "").replace(/<[^>]+>/g, "").trim()).filter(Boolean);
-        if (!textos.length) { div.textContent = ""; return; }
-        try {
-          const trad = await traducirLote(textos);
-          div.textContent = "";
-          trad.forEach(t => { const s = document.createElement("span"); s.textContent = t; div.appendChild(s); div.appendChild(document.createElement("br")); });
-          posicionar();
-        } catch (e) { }
+        if (!textos.length) { ocultarSubtitulo(); return; }
+        try { const trad = await traducirLote(textos); mostrarSubtitulo(v, trad.join("\n"), textos.join(" ")); } catch (e) { }
       };
     });
     return alguno;
   }
 
   function activarVideo() {
-    videoActivo = true;
-    satVideo.classList.add("on");
+    if (!document.querySelector("video")) { aviso("No hay videos en esta página.", 2500); return; }
+    if (vozActiva) desactivarVoz(true);
     const ok = esYouTube() ? activarYouTube() : activarVideosGenericos();
-    if (ok) aviso("🎬 Traduciendo subtítulos del video", 2500);
-    else if (!esYouTube()) ofrecerSubtitulosChrome("Este video no tiene subtítulos que se puedan leer.");
+    if (!ok) {
+      if (!esYouTube()) aviso("Este video no tiene subtítulos. Usa <b>🎤 Video sin subtítulos</b>.", 5000, true);
+      return;
+    }
+    videoActivo = true; actualizarEstado();
+    aviso("🎬 Traduciendo los subtítulos del video", 2500);
   }
-  function desactivarVideo() {
-    videoActivo = false;
-    satVideo.classList.remove("on");
+  function desactivarVideo(silencio) {
+    videoActivo = false; actualizarEstado();
     if (moYT) { moYT.disconnect(); moYT = null; }
     document.querySelectorAll(".ytp-caption-segment").forEach(s => { const o = ytOriginal.get(s); if (o && ytAplicado.get(s) === s.textContent) s.textContent = o; });
-    subtitulosGenericos.forEach((div, v) => { div.remove(); [...v.textTracks].forEach(t => { if (t.mode === "hidden") t.mode = "showing"; t.oncuechange = null; }); });
-    subtitulosGenericos.clear();
-    aviso("Subtítulos originales", 1200);
+    pistasGenericas.forEach(p => { p.oncuechange = null; if (p.mode === "hidden") p.mode = "showing"; });
+    pistasGenericas.clear();
+    ocultarSubtitulo();
+    if (!silencio) aviso("Subtítulos originales", 1200);
   }
-  function reiniciarVideo() { if (videoActivo) { desactivarVideo(); activarVideo(); } }
+  function reiniciarVideo() { if (videoActivo) { desactivarVideo(true); activarVideo(); } }
   const alternarVideo = () => videoActivo ? desactivarVideo() : activarVideo();
 
-  function ofrecerSubtitulosChrome(motivo) {
-    aviso(`${motivo} Usa los <b>🎤 Subtítulos instantáneos de Chrome</b> (Accesibilidad): escuchan el audio y lo traducen.<br><button data-accion="subs-chrome">Abrir Accesibilidad</button>`, 9000, true);
+  // ---------- 2) video SIN subtítulos: escuchar el audio y generarlos
+  let vozActiva = false, rec = null, pistaVoz = null, videoVoz = null, flujoPestana = null, ctxAudio = null;
+  let tUltimoResultado = 0, huboResultados = false, avisoPlanB = false, vigilante = null;
+  let parcialPendiente = "", parcialMostrado = "", tParcial = null;
+  const SR = self.SpeechRecognition || self.webkitSpeechRecognition;
+
+  function videoPrincipal() {
+    const vids = [...document.querySelectorAll("video")].filter(v => { const r = v.getBoundingClientRect(); return r.width > 80 && r.height > 60; });
+    vids.sort((a, b) => (!b.paused - !a.paused) || (b.clientWidth * b.clientHeight - a.clientWidth * a.clientHeight));
+    return vids[0] || null;
+  }
+
+  async function traducirYMostrar(texto, final) {
+    if (!texto) return;
+    try {
+      const [t] = await traducirLote([texto], conf.idiomaVoz.split("-")[0]);
+      if (vozActiva) mostrarSubtitulo(videoVoz, t, texto, !final);
+    } catch (e) { if (vozActiva) mostrarSubtitulo(videoVoz, texto, null, !final); }
+  }
+  function programarParcial(texto) {
+    parcialPendiente = texto;
+    if (tParcial) return;
+    tParcial = setTimeout(() => {
+      tParcial = null;
+      if (parcialPendiente && parcialPendiente !== parcialMostrado) { parcialMostrado = parcialPendiente; traducirYMostrar(parcialPendiente, false); }
+    }, 450);
+  }
+
+  async function iniciarReconocimiento() {
+    if (!vozActiva || !pistaVoz || pistaVoz.readyState !== "live") return;
+    rec = new SR();
+    rec.lang = conf.idiomaVoz;
+    rec.continuous = true;
+    rec.interimResults = true;
+    try {
+      const disp = await SR.available({ langs: [conf.idiomaVoz], processLocally: true });
+      if (disp === "available") rec.processLocally = true;
+      else if (disp === "downloadable") SR.install({ langs: [conf.idiomaVoz], processLocally: true }).catch(() => {});
+    } catch (e) { /* sin modo local: usa el servicio de Google */ }
+    rec.onresult = e => {
+      tUltimoResultado = Date.now(); huboResultados = true;
+      let fin = "", parcial = "";
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const r = e.results[i];
+        if (r.isFinal) fin += r[0].transcript; else parcial += r[0].transcript;
+      }
+      if (fin.trim()) { parcialPendiente = ""; parcialMostrado = ""; traducirYMostrar(fin.trim(), true); }
+      else if (parcial.trim()) programarParcial(parcial.trim());
+    };
+    rec.onerror = e => {
+      if (["not-allowed", "service-not-allowed", "audio-capture"].includes(e.error)) {
+        aviso("⚠️ Chrome no permitió escuchar el audio de este video. Prueba con <b>Alt+V</b> (escuchar toda la pestaña).", 7000, true);
+        desactivarVoz(true);
+      } else if (e.error === "language-not-supported") {
+        aviso("⚠️ Idioma del audio no disponible. Cámbialo en ⚙️ Configuración.", 6000); desactivarVoz(true);
+      } else if (e.error === "network") {
+        aviso("⚠️ Sin conexión con el servicio de voz. Reintentando…", 3000);
+      }
+    };
+    rec.onend = () => { if (vozActiva) setTimeout(iniciarReconocimiento, 300); };
+    try { rec.start(pistaVoz); }
+    catch (err) { aviso("⚠️ No se pudo iniciar el reconocimiento de voz: " + err.message, 6000); desactivarVoz(true); }
+  }
+
+  async function activarVoz(flujo) {
+    if (!SR) { aviso("Tu navegador no tiene reconocimiento de voz. Usa el Subtitulado instantáneo de Chrome (⚙️).", 6000); return; }
+    if (!("processLocally" in SR.prototype)) {
+      aviso("Tu Chrome necesita actualizarse para escuchar videos (chrome://settings/help). Mientras tanto usa el Subtitulado instantáneo (⚙️).", 8000, true);
+      return;
+    }
+    if (videoActivo) desactivarVideo(true);
+    videoVoz = videoPrincipal();
+    if (flujo) {
+      flujoPestana = flujo;
+      pistaVoz = flujo.getAudioTracks()[0];
+      // al capturar la pestaña Chrome la silencia: volver a reproducir el audio
+      try { ctxAudio = new AudioContext(); ctxAudio.createMediaStreamSource(flujo).connect(ctxAudio.destination); } catch (e) { }
+    } else {
+      if (!videoVoz) { aviso("No hay videos en esta página.", 2500); return; }
+      if (videoVoz.paused) {
+        aviso("▶️ Reproduce el video y empezaré a escucharlo…", 3500);
+        videoVoz.addEventListener("playing", () => { if (!vozActiva) activarVoz(); }, { once: true });
+        return;
+      }
+      try {
+        const stream = (videoVoz.captureStream || videoVoz.mozCaptureStream).call(videoVoz);
+        pistaVoz = stream.getAudioTracks()[0];
+      } catch (e) { pistaVoz = null; }
+      if (!pistaVoz) {
+        aviso("No pude tomar el audio de este video (sitio protegido). Prueba con <b>Alt+V</b> o clic derecho → “Generar subtítulos escuchando esta pestaña”.", 8000, true);
+        return;
+      }
+    }
+    if (!videoVoz) videoVoz = { getBoundingClientRect: () => ({ left: innerWidth * 0.1, width: innerWidth * 0.8, bottom: innerHeight - 20, height: 200 }) };
+    vozActiva = true; huboResultados = false; avisoPlanB = false; tUltimoResultado = Date.now();
+    actualizarEstado();
+    aviso(`🎤 Escuchando el video (${conf.idiomaVoz.split("-")[0]} → ${conf.idioma})…`, 3000);
+    iniciarReconocimiento();
+    clearInterval(vigilante);
+    vigilante = setInterval(() => {
+      if (!vozActiva) return;
+      if (pistaVoz && pistaVoz.readyState !== "live") { desactivarVoz(); return; }
+      const sonando = videoVoz instanceof HTMLMediaElement ? !videoVoz.paused && !videoVoz.muted && videoVoz.volume > 0 : true;
+      if (!huboResultados && sonando && Date.now() - tUltimoResultado > 20000 && !avisoPlanB && !flujoPestana) {
+        avisoPlanB = true;
+        aviso("¿No aparecen subtítulos? Este sitio puede bloquear el audio del video. Prueba con <b>Alt+V</b> (escucha toda la pestaña) o revisa el idioma del audio en ⚙️.", 9000, true);
+      }
+    }, 2000);
+  }
+
+  function desactivarVoz(silencio) {
+    vozActiva = false; actualizarEstado();
+    clearInterval(vigilante); clearTimeout(tParcial); tParcial = null;
+    if (rec) { rec.onend = null; try { rec.abort(); } catch (e) { } rec = null; }
+    if (flujoPestana) { flujoPestana.getTracks().forEach(t => t.stop()); flujoPestana = null; }
+    if (ctxAudio) { ctxAudio.close().catch(() => {}); ctxAudio = null; }
+    pistaVoz = null;
+    ocultarSubtitulo();
+    if (!silencio) aviso("Subtítulos generados: apagados", 1200);
+  }
+  const alternarVoz = () => vozActiva ? desactivarVoz() : activarVoz();
+
+  async function vozDesdePestana(streamId) {
+    try {
+      const flujo = await navigator.mediaDevices.getUserMedia({ audio: { mandatory: { chromeMediaSource: "tab", chromeMediaSourceId: streamId } }, video: false });
+      if (vozActiva) desactivarVoz(true);
+      activarVoz(flujo);
+    } catch (e) { aviso("⚠️ No se pudo capturar el audio de la pestaña: " + e.message, 6000); }
   }
 
   // =============================================================== interfaz (bolita)
   const raiz = document.createElement("div");
   raiz.id = "tf-raiz";
   const sombra = raiz.attachShadow({ mode: "open" });
-  const ICONO = `<svg viewBox="0 0 64 64" width="34" height="34" aria-hidden="true">
+  // icono principal (negro) y de traducir (azul): diseño propio "A / 文"
+  const ICONO = (t, fondoTarjeta = "#111") => `<svg viewBox="0 0 64 64" width="${t}" height="${t}" aria-hidden="true">
       <rect x="27" y="9" width="28" height="28" rx="5" fill="#fff"/>
-      <path d="M41 13.5v3.5M33.5 18.5h15M44.8 18.8c-1.6 6.6-5.2 11.3-10.8 14.2M37.2 21.6c1.8 5 5.2 9 11.2 11.6" stroke="#111" stroke-width="2.6" fill="none" stroke-linecap="round"/>
-      <rect x="9.5" y="25.5" width="29" height="29" rx="5.5" fill="#111" stroke="#fff" stroke-width="2.6"/>
+      <path d="M41 13.5v3.5M33.5 18.5h15M44.8 18.8c-1.6 6.6-5.2 11.3-10.8 14.2M37.2 21.6c1.8 5 5.2 9 11.2 11.6" stroke="${fondoTarjeta}" stroke-width="2.6" fill="none" stroke-linecap="round"/>
+      <rect x="9.5" y="25.5" width="29" height="29" rx="5.5" fill="${fondoTarjeta}" stroke="#fff" stroke-width="2.6"/>
       <path d="M17 48.5 24 31.5l7 17M19.6 42.4h8.8" stroke="#fff" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
     </svg>`;
   const opcionesIdioma = (lista, actual) => lista.map(([v, n]) => `<option value="${v}" ${v === actual ? "selected" : ""}>${n}</option>`).join("");
+  const IDIOMAS_VOZ = [["en-US", "Inglés"], ["es-ES", "Español"], ["pt-BR", "Portugués"], ["fr-FR", "Francés"], ["it-IT", "Italiano"],
+    ["de-DE", "Alemán"], ["ja-JP", "Japonés"], ["ko-KR", "Coreano"], ["zh-CN", "Chino"], ["ru-RU", "Ruso"]];
   ponerHTML(sombra, `<style>
     :host { all: initial; }
     * { box-sizing: border-box; font-family: "Segoe UI", system-ui, -apple-system, sans-serif; }
-    .zona { position: fixed; z-index: 2147483647; width: 56px; height: 56px; touch-action: none; user-select: none; }
-    .bolita { width: 56px; height: 56px; border-radius: 50%; background: #111; display: grid; place-items: center; cursor: pointer;
-      box-shadow: 0 4px 14px rgba(0,0,0,.35), 0 0 0 2px rgba(255,255,255,.9); transition: transform .15s, box-shadow .2s; position: relative; }
-    .bolita:hover { transform: scale(1.06); }
-    .bolita.arrastrando { cursor: grabbing; transform: scale(1.1); }
-    .bolita.activa { box-shadow: 0 4px 14px rgba(0,0,0,.35), 0 0 0 3px #22c55e; }
-    .bolita .anillo { position: absolute; inset: -5px; border-radius: 50%; border: 3px solid transparent; border-top-color: #3b82f6; border-right-color: #3b82f6; display: none; animation: g 0.9s linear infinite; }
+    .zona { position: fixed; z-index: 2147483647; width: 40px; height: 40px; touch-action: none; user-select: none; }
+    .bolita { width: 40px; height: 40px; border-radius: 50%; background: #111; display: grid; place-items: center; cursor: pointer; position: relative;
+      box-shadow: 0 3px 10px rgba(0,0,0,.35), 0 0 0 2px rgba(255,255,255,.9); transition: transform .15s; }
+    .bolita:hover { transform: scale(1.07); }
+    .bolita.arrastrando { cursor: grabbing; transform: scale(1.12); }
+    .zona.abierta .bolita { box-shadow: 0 3px 10px rgba(0,0,0,.35), 0 0 0 2px #fff, 0 0 0 4px #1a73e8; }
+    .bolita .anillo { position: absolute; inset: -4px; border-radius: 50%; border: 2.5px solid transparent; border-top-color: #1a73e8; border-right-color: #1a73e8; display: none; animation: g .9s linear infinite; }
     .bolita.cargando .anillo { display: block; }
     @keyframes g { to { transform: rotate(360deg); } }
-    .bolita .punto { position: absolute; right: -2px; top: -2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; display: none; place-items: center; font-size: 11px; box-shadow: 0 1px 4px rgba(0,0,0,.4); }
-    .bolita.manito .punto { display: grid; }
-    .sats { position: absolute; display: flex; flex-direction: column; gap: 8px; left: 6px; bottom: 64px; opacity: 0; pointer-events: none; transform: translateY(8px); transition: .18s; }
-    .zona.abajo .sats { bottom: auto; top: 64px; flex-direction: column-reverse; transform: translateY(-8px); }
-    .zona:hover .sats, .zona.abierta .sats { opacity: 1; pointer-events: auto; transform: none; }
-    .sat { width: 44px; height: 44px; border-radius: 50%; background: #fff; color: #111; border: 0; display: grid; place-items: center; font-size: 20px; cursor: pointer;
-      box-shadow: 0 3px 10px rgba(0,0,0,.3); position: relative; }
-    .sat:hover { background: #f1f1f1; }
-    .sat.on { background: #111; color: #fff; box-shadow: 0 0 0 3px #22c55e, 0 3px 10px rgba(0,0,0,.3); }
-    .sat .tip { position: absolute; right: 52px; white-space: nowrap; background: #111; color: #fff; font-size: 12px; padding: 4px 9px; border-radius: 6px; opacity: 0; pointer-events: none; transition: .12s; }
-    .zona.izq .sat .tip { right: auto; left: 52px; }
-    .sat:hover .tip { opacity: 1; }
-    .sat.oculto { display: none; }
-    .aviso { position: absolute; right: 66px; top: 50%; transform: translateY(-50%); width: max-content; max-width: 280px; background: #111; color: #fff;
+    .bolita .punto { position: absolute; right: -1px; top: -1px; width: 11px; height: 11px; border-radius: 50%; background: #22c55e; border: 2px solid #fff; display: none; }
+    .bolita.algo .punto { display: block; }
+
+    .opciones { position: absolute; bottom: 50px; left: 2px; display: flex; flex-direction: column; gap: 9px; opacity: 0; pointer-events: none;
+      transform: translateY(10px) scale(.96); transform-origin: bottom center; transition: .18s ease; }
+    .zona.abajo .opciones { bottom: auto; top: 50px; transform: translateY(-10px) scale(.96); transform-origin: top center; }
+    .zona.abierta .opciones { opacity: 1; pointer-events: auto; transform: none; }
+    .op { position: relative; width: 36px; height: 36px; }
+    .op button { width: 36px; height: 36px; border-radius: 50%; border: 0; background: #fff; color: #111; display: grid; place-items: center;
+      font-size: 17px; cursor: pointer; box-shadow: 0 3px 10px rgba(0,0,0,.28); transition: transform .12s; padding: 0; }
+    .op button:hover { transform: scale(1.08); }
+    .op.traducir button { background: #1a73e8; }
+    .op.on button { box-shadow: 0 0 0 2.5px #fff, 0 0 0 5px #22c55e, 0 3px 10px rgba(0,0,0,.28); }
+    .op .etq { position: absolute; top: 50%; right: 44px; transform: translateY(-50%); white-space: nowrap; background: #fff; color: #111;
+      font-size: 12.5px; font-weight: 600; padding: 5px 10px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,.25); cursor: pointer; }
+    .zona.izq .op .etq { right: auto; left: 44px; }
+    .op .etq small { display: block; font-weight: 500; color: #16a34a; font-size: 11px; }
+    .op:not(.on) .etq small { display: none; }
+
+    .aviso { position: absolute; right: 50px; top: 50%; transform: translateY(-50%); width: max-content; max-width: 290px; background: #111; color: #fff;
       font-size: 13px; line-height: 1.35; padding: 8px 12px; border-radius: 10px; box-shadow: 0 4px 14px rgba(0,0,0,.3); opacity: 0; pointer-events: none; transition: opacity .2s; }
-    .zona.izq .aviso { right: auto; left: 66px; }
+    .zona.izq .aviso { right: auto; left: 50px; }
+    .zona.abierta .aviso { top: auto; bottom: 0; transform: none; }
     .aviso.ver { opacity: 1; pointer-events: auto; }
-    .aviso button, .menu button.btn { margin-top: 6px; background: #fff; color: #111; border: 0; border-radius: 7px; padding: 5px 10px; font-weight: 600; cursor: pointer; font-size: 12px; }
-    .menu { position: absolute; right: 66px; bottom: 0; width: 270px; background: #fff; color: #111; border-radius: 14px; padding: 14px; box-shadow: 0 8px 30px rgba(0,0,0,.3);
-      display: none; font-size: 13px; }
-    .zona.izq .menu { right: auto; left: 66px; }
+    .aviso button { margin-top: 6px; background: #fff; color: #111; border: 0; border-radius: 7px; padding: 5px 10px; font-weight: 600; cursor: pointer; font-size: 12px; }
+
+    .menu { position: absolute; right: 50px; bottom: 0; width: 280px; max-height: 80vh; overflow: auto; background: #fff; color: #111; border-radius: 14px;
+      padding: 14px; box-shadow: 0 8px 30px rgba(0,0,0,.3); display: none; font-size: 13px; }
+    .zona.izq .menu { right: auto; left: 50px; }
     .zona.abajo .menu { bottom: auto; top: 0; }
     .menu.ver { display: block; }
-    .menu h4 { margin: 0 0 10px; font-size: 14px; display: flex; align-items: center; gap: 8px; }
+    .menu h4 { margin: 0 0 8px; font-size: 14px; display: flex; align-items: center; gap: 8px; }
+    .menu h4 .x { margin-left: auto; cursor: pointer; color: #888; font-size: 16px; }
     .menu label { display: block; margin: 8px 0 3px; color: #555; font-size: 12px; }
     .menu select { width: 100%; padding: 6px 8px; border: 1px solid #ddd; border-radius: 8px; font-size: 13px; background: #fff; color: #111; }
-    .menu .fila { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; color: #111; font-size: 13px; cursor: pointer; }
-    .menu .btn { width: 100%; background: #111 !important; color: #fff !important; padding: 8px !important; margin-top: 8px !important; }
-    .menu .btn.claro { background: #f2f2f2 !important; color: #111 !important; }
-    .menu .pie { margin-top: 10px; color: #888; font-size: 11px; line-height: 1.4; }
-    .menu a { color: #2563eb; cursor: pointer; }
+    .menu .fila { display: flex; align-items: center; gap: 8px; margin: 9px 0 0; color: #111; font-size: 13px; cursor: pointer; }
+    .menu .btn { display: block; width: 100%; border: 0; border-radius: 8px; background: #f2f2f2; color: #111; padding: 8px; margin-top: 8px; font-weight: 600; font-size: 12.5px; cursor: pointer; text-align: left; }
+    .menu .pie { margin-top: 10px; color: #888; font-size: 11px; line-height: 1.45; }
+    .menu a { color: #1a73e8; cursor: pointer; }
   </style>
   <div class="zona" id="zona">
-    <div class="sats">
-      <button class="sat" id="sat-menu"><span>⚙️</span><span class="tip">Opciones</span></button>
-      <button class="sat oculto" id="sat-video"><span>🎬</span><span class="tip">Traducir subtítulos del video</span></button>
-      <button class="sat" id="sat-manito"><span>✋</span><span class="tip">Traducir imágenes al deslizar (Alt+I)</span></button>
+    <div class="opciones" id="opciones">
+      <div class="op traducir" id="op-pagina"><button title="Alt+T">${ICONO(22, "#1a73e8")}</button><span class="etq">Traducir página<small>Activo · clic para ver original</small></span></div>
+      <div class="op" id="op-img"><button title="Alt+I">✋</button><span class="etq">Traducir imágenes<small>Activo · desliza la página</small></span></div>
+      <div class="op" id="op-video"><button>🎬</button><span class="etq">Video con subtítulos<small>Activo</small></span></div>
+      <div class="op" id="op-voz"><button title="Alt+V: escuchar toda la pestaña">🎤</button><span class="etq">Video sin subtítulos<small>Escuchando el audio…</small></span></div>
+      <div class="op" id="op-conf"><button>⚙️</button><span class="etq">Configuración</span></div>
     </div>
-    <div class="bolita" id="bolita" title="Traducir página (Alt+T)">${ICONO}<span class="anillo"></span><span class="punto">✋</span></div>
+    <div class="bolita" id="bolita" title="Traductor Flotante (clic: opciones · arrastrar: mover)">${ICONO(24)}<span class="anillo"></span><span class="punto"></span></div>
     <div class="aviso" id="aviso"></div>
     <div class="menu" id="menu">
-      <h4>${ICONO.replace('width="34" height="34"', 'width="22" height="22" style="background:#111;border-radius:6px;padding:2px"')} Traductor Flotante</h4>
+      <h4>${ICONO(20).replace("<svg", '<svg style="background:#111;border-radius:6px;padding:2px"')} Configuración <span class="x" id="m-cerrar">✕</span></h4>
       <label>Traducir al</label>
       <select id="m-idioma">${opcionesIdioma(IDIOMAS, conf.idioma)}</select>
       <label>Idioma del texto en las imágenes</label>
       <select id="m-ocr">${opcionesIdioma(IDIOMAS_OCR, conf.idiomaOCR)}</select>
+      <label>Idioma del audio (videos sin subtítulos)</label>
+      <select id="m-voz">${opcionesIdioma(IDIOMAS_VOZ, conf.idiomaVoz)}</select>
       <label>Motor de traducción</label>
       <select id="m-motor">
         <option value="auto">Automático (Chrome local, si no Google)</option>
         <option value="chrome">Solo Chrome (privado, sin internet)</option>
         <option value="google">Solo Google</option>
       </select>
+      <div class="fila"><input type="checkbox" id="m-original"> <span>Mostrar también el original en los subtítulos</span></div>
       <div class="fila"><input type="checkbox" id="m-siempre"> <span>Traducir siempre <b>${HOST.replace(/^www\./, "")}</b></span></div>
-      <button class="btn claro" data-accion="subs-chrome">🎤 Subtítulos instantáneos (videos sin subtítulos)</button>
-      <button class="btn claro" data-accion="ocultar">Ocultar la bolita en este sitio</button>
-      <div class="pie">Clic en la bolita: traducir / original · Arrástrala para moverla<br>
-        Atajos: Alt+T página · Alt+I imágenes · <a data-accion="atajos">cambiar</a><br>
-        Clic derecho en una imagen → “Traducir el texto de esta imagen”.</div>
+      <button class="btn" data-accion="subs-chrome">🎧 Subtitulado instantáneo de Chrome (Netflix y sitios protegidos)</button>
+      <button class="btn" data-accion="ocultar">🙈 Ocultar la bolita en este sitio</button>
+      <div class="pie">Clic en la bolita: abrir/cerrar opciones · Arrástrala para moverla<br>
+        Atajos: Alt+T página · Alt+I imágenes · Alt+V escuchar pestaña · <a data-accion="atajos">cambiar</a><br>
+        Clic derecho: traducir selección o una imagen.</div>
     </div>
   </div>`);
   document.documentElement.appendChild(raiz);
 
   const $ = id => sombra.getElementById(id);
-  const zona = $("zona"), bolita = $("bolita"), satManito = $("sat-manito"), satVideo = $("sat-video"), menu = $("menu"), cajaAviso = $("aviso");
+  const zona = $("zona"), bolita = $("bolita"), menu = $("menu"), cajaAviso = $("aviso");
+  const opPagina = $("op-pagina"), opImg = $("op-img"), opVideo = $("op-video"), opVoz = $("op-voz");
 
   let tAviso = null;
   function aviso(html, ms = 2000, interactivo = false) {
@@ -671,19 +848,29 @@
     tAviso = setTimeout(() => cajaAviso.classList.remove("ver"), ms);
     if (interactivo) cajaAviso.onmouseenter = () => clearTimeout(tAviso);
   }
-  function estadoCarga() {
-    bolita.classList.toggle("cargando", enCurso > 0 || procesandoImg);
+  function estadoCarga() { bolita.classList.toggle("cargando", enCurso > 0 || procesandoImg); }
+  function actualizarEstado() {
+    opPagina.classList.toggle("on", paginaActiva);
+    opImg.classList.toggle("on", imagenesActivo);
+    opVideo.classList.toggle("on", videoActivo);
+    opVoz.classList.toggle("on", vozActiva);
+    bolita.classList.toggle("algo", paginaActiva || imagenesActivo || videoActivo || vozActiva);
   }
+
+  const abrirOpciones = abrir => {
+    zona.classList.toggle("abierta", abrir);
+    if (!abrir) menu.classList.remove("ver");
+  };
 
   // --- posición y arrastre
   let pos = null;
   function colocar(x, y) {
-    x = Math.min(Math.max(8, x), innerWidth - 64);
-    y = Math.min(Math.max(8, y), innerHeight - 64);
+    x = Math.min(Math.max(8, x), innerWidth - 48);
+    y = Math.min(Math.max(8, y), innerHeight - 48);
     pos = { x, y };
     zona.style.left = x + "px"; zona.style.top = y + "px";
     zona.classList.toggle("izq", x < innerWidth / 2);
-    zona.classList.toggle("abajo", y < 190);
+    zona.classList.toggle("abajo", y < 250);
   }
   addEventListener("resize", () => pos && colocar(pos.x, pos.y));
 
@@ -712,17 +899,19 @@
         chrome.storage.local.set({ posiciones: p });
       });
     } else {
-      menu.classList.remove("ver"); zona.classList.remove("abierta");
-      alternarPagina();
+      abrirOpciones(!zona.classList.contains("abierta"));   // un clic: solo despliega el menú
     }
   });
 
-  satManito.addEventListener("click", alternarImagenes);
-  satVideo.addEventListener("click", alternarVideo);
-  $("sat-menu").addEventListener("click", () => {
-    const ver = !menu.classList.contains("ver");
-    menu.classList.toggle("ver", ver); zona.classList.toggle("abierta", ver);
-  });
+  // --- opciones (botón o etiqueta)
+  const alClic = (op, fn, cerrar = true) => op.addEventListener("click", () => { fn(); if (cerrar) setTimeout(() => abrirOpciones(false), 350); });
+  alClic(opPagina, alternarPagina);
+  alClic(opImg, alternarImagenes);
+  alClic(opVideo, alternarVideo);
+  alClic(opVoz, alternarVoz);
+  alClic($("op-conf"), () => menu.classList.toggle("ver"), false);
+  $("m-cerrar").addEventListener("click", () => menu.classList.remove("ver"));
+
   sombra.addEventListener("click", e => {
     const a = e.target.closest("[data-accion]");
     if (!a) return;
@@ -735,9 +924,7 @@
       alert("La bolita se ocultó en este sitio. Para volver a verla, haz clic en el icono de Traductor Flotante en la barra de Chrome.");
     }
   });
-  document.addEventListener("pointerdown", e => {
-    if (!e.composedPath().includes(raiz)) { menu.classList.remove("ver"); zona.classList.remove("abierta"); }
-  });
+  document.addEventListener("pointerdown", e => { if (!e.composedPath().includes(raiz)) abrirOpciones(false); });
 
   $("m-idioma").addEventListener("change", e => {
     conf.idioma = e.target.value; guardarConf();
@@ -748,9 +935,11 @@
   $("m-ocr").addEventListener("change", e => {
     conf.idiomaOCR = e.target.value; guardarConf(); resultadosOCR.clear();
     if (imagenesActivo) { quitarTodasLasCapas(); document.querySelectorAll("img").forEach(i => estadoImg.delete(i)); desactivarImagenes(); activarImagenes(); }
-    if (!["eng"].includes(conf.idiomaOCR)) aviso("La primera vez se descargan los datos de ese idioma (unos MB).", 3500);
+    if (conf.idiomaOCR !== "eng") aviso("La primera vez se descargan los datos de ese idioma (unos MB).", 3500);
   });
+  $("m-voz").addEventListener("change", e => { conf.idiomaVoz = e.target.value; guardarConf(); if (vozActiva) { desactivarVoz(true); activarVoz(); } });
   $("m-motor").addEventListener("change", e => { conf.motor = e.target.value; chromeDeshabilitado = false; cache.clear(); guardarConf(); });
+  $("m-original").addEventListener("change", e => { conf.verOriginal = e.target.checked; guardarConf(); });
   $("m-siempre").addEventListener("change", e => {
     conf.siempre = conf.siempre.filter(h => h !== HOST);
     if (e.target.checked) { conf.siempre.push(HOST); if (!paginaActiva) traducirPagina(); }
@@ -758,11 +947,6 @@
   });
 
   function mostrarBolita(ver) { zona.style.display = ver ? "block" : "none"; }
-
-  // mostrar el botón de video solo si hay videos
-  const revisarVideos = () => satVideo.classList.toggle("oculto", !document.querySelector("video"));
-  revisarVideos();
-  setInterval(revisarVideos, 3000);
 
   // =============================================================== mensajes del fondo (barra, atajos, menú contextual)
   chrome.runtime.onMessage.addListener(msg => {
@@ -773,6 +957,8 @@
     }
     if (msg.tipo === "alternar-traduccion") alternarPagina();
     if (msg.tipo === "alternar-imagenes") alternarImagenes();
+    if (msg.tipo === "voz-pestana" && msg.streamId) vozDesdePestana(msg.streamId);
+    if (msg.tipo === "voz-error") aviso("⚠️ " + msg.error, 6000);
     if (msg.tipo === "traducir-imagen") {
       const img = [...document.images].find(i => (i.currentSrc || i.src) === msg.src);
       if (img) { estadoImg.delete(img); encolarImagen(img, true); aviso("Leyendo la imagen…", 2000); }
@@ -790,9 +976,10 @@
   ]).then(([c, posiciones]) => {
     conf = { ...CONF_DEF, ...c };
     $("m-idioma").value = conf.idioma; $("m-ocr").value = conf.idiomaOCR; $("m-motor").value = conf.motor;
+    $("m-voz").value = conf.idiomaVoz; $("m-original").checked = !!conf.verOriginal;
     $("m-siempre").checked = conf.siempre.includes(HOST);
     const p = posiciones[HOST];
-    colocar(p ? p.x * innerWidth : innerWidth - 80, p ? p.y * innerHeight : innerHeight * 0.62);
+    colocar(p ? p.x * innerWidth : innerWidth - 64, p ? p.y * innerHeight : innerHeight * 0.7);
     mostrarBolita(!conf.ocultos.includes(HOST));
     if (conf.siempre.includes(HOST)) traducirPagina();
   });

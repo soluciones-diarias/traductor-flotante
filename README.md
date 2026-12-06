@@ -2,12 +2,15 @@
 
 Una bolita flotante, al estilo del traductor de los Samsung Galaxy, para traducir cualquier web en Chrome:
 
-- **Clic en la bolita** traduce la página al español. Mientras deslizas, también traduce lo que va apareciendo (scroll infinito, comentarios, chats). Otro clic vuelve al original.
-- **✋ Manito:** traduce el texto **dentro de las imágenes** (cómics, manga, memes, capturas). Mientras deslizas, cada imagen visible se lee con OCR y la traducción aparece encima, en el mismo lugar del texto. Si pasas el mouse sobre una traducción, ves el original.
-- **🎬 Videos:** traduce los subtítulos (en YouTube activa los subtítulos, incluidos los automáticos, y los muestra en español; en otros sitios usa las pistas de subtítulos del video).
-- **🎤 Videos sin subtítulos:** el botón abre Accesibilidad para activar los *Subtítulos instantáneos* de Chrome (con traducción), que escuchan el audio y lo traducen.
-- **⚙️ Opciones:** idioma de destino, idioma del texto de las imágenes, motor de traducción, "Traducir siempre este sitio" y ocultar la bolita por sitio.
-- **Extras:** clic derecho → *Traducir selección* / *Traducir el texto de esta imagen*; atajos **Alt+T** (página) y **Alt+I** (imágenes); el icono de la barra muestra u oculta la bolita.
+Un clic en la bolita negra despliega las opciones (vuelve a hacer clic o haz clic fuera para cerrarlas). Arrástrala para moverla. Cada opción se enciende o se apaga por separado (borde verde = activa):
+
+1. **Traducir página** (botón azul): traduce la página y también lo que va apareciendo al deslizar. Otro clic vuelve al original.
+2. **✋ Traducir imágenes:** lee el texto de las imágenes visibles (OCR) y pone la traducción encima, del color del globo. Si pasas el mouse sobre una traducción, ves el original.
+3. **🎬 Video con subtítulos:** traduce los subtítulos existentes (en YouTube los activa solo, incluidos los automáticos).
+4. **🎤 Video sin subtítulos:** **escucha el audio del video**, genera los subtítulos y los traduce casi en tiempo real, sobre el video (también en pantalla completa). Si un sitio bloquea el audio, usa **Alt+V** o clic derecho → *Generar subtítulos escuchando esta pestaña*. En Netflix y otros sitios con DRM usa el *Subtitulado instantáneo* de Chrome (botón en Configuración).
+5. **⚙️ Configuración:** idioma de destino, idioma del texto de las imágenes, idioma del audio, motor de traducción, mostrar el original en los subtítulos, "Traducir siempre este sitio" y ocultar la bolita.
+
+Atajos: **Alt+T** (página), **Alt+I** (imágenes), **Alt+V** (escuchar la pestaña). El icono de la barra muestra u oculta la bolita.
 
 **Motor de traducción:** usa el traductor integrado de Chrome (gratis, en tu equipo, sin enviar datos). Si no está disponible para un idioma, usa el traductor de Google como respaldo. Se puede elegir en Opciones.
 
