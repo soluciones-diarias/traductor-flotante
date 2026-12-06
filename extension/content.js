@@ -7,7 +7,7 @@
 
   // =============================================================== configuración
   const HOST = location.hostname;
-  const CONF_DEF = { idioma: "es", idiomaOCR: "eng", idiomaVoz: "en-US", verOriginal: false, motor: "auto", siempre: [], ocultos: [], visible: true };
+  const CONF_DEF = { idioma: "es", idiomaOCR: "eng", idiomaVoz: "en-US", verOriginal: false, numVoces: 2, estiloSubs: "ordenado", motor: "auto", siempre: [], ocultos: [], visible: true };
   let conf = { ...CONF_DEF };
   const IDIOMAS = [["es", "Español"], ["en", "Inglés"], ["pt", "Portugués"], ["fr", "Francés"], ["it", "Italiano"],
     ["de", "Alemán"], ["ja", "Japonés"], ["ko", "Coreano"], ["zh", "Chino"], ["ru", "Ruso"]];
@@ -660,12 +660,14 @@
     return vids[0] || null;
   }
 
-  // ---- separar hablantes: tono (F0) y timbre (centroide espectral) de cada frase
+  // ---- separar hablantes: tono (F0), timbre (centroide) y brillo de cada tramo de voz
   let modoVoces = false, ultimoModoVoces = false;
-  let ctxAnalisis = null, tAnalisis = null, bufF0 = [], bufCent = [], hablantes = [], hablanteActual = 0;
+  let ctxAnalisis = null, tAnalisis = null, marcos = [], hablantes = [], hablanteActual = 0;
+  let inicioTramo = 0, cambioDetectado = false, tCambio = 0;
   const mediana = a => { const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
+  // escalas para normalizar cada característica (semitonos, Hz, log-ratio)
+  const ESCALA = { st: 2.6, c: 520, b: 0.32 };
   function tono(buf, sr) {
-    // autocorrelación sobre la señal reducida a la mitad (más rápido)
     const n = buf.length >> 1, x = new Float32Array(n);
     for (let i = 0; i < n; i++) x[i] = buf[i * 2];
     const fs = sr / 2, minL = Math.floor(fs / 400), maxL = Math.floor(fs / 70);
@@ -683,42 +685,72 @@
     try {
       ctxAnalisis = new AudioContext();
       const src = ctxAnalisis.createMediaStreamSource(new MediaStream([pista]));
-      const an = ctxAnalisis.createAnalyser(); an.fftSize = 2048; src.connect(an);
+      const an = ctxAnalisis.createAnalyser(); an.fftSize = 2048; an.smoothingTimeConstant = 0; src.connect(an);
       const td = new Float32Array(2048), fd = new Float32Array(1024), sr = ctxAnalisis.sampleRate;
       tAnalisis = setInterval(() => {
         an.getFloatTimeDomainData(td);
         let rms = 0; for (let i = 0; i < td.length; i++) rms += td[i] * td[i];
-        if (Math.sqrt(rms / td.length) < 0.012) return;          // silencio
+        if (Math.sqrt(rms / td.length) < 0.012) return;            // silencio
         const f0 = tono(td, sr);
         if (!f0) return;
         an.getFloatFrequencyData(fd);
-        let num = 0, den = 0;
+        let num = 0, den = 0, bajo = 0, alto = 0;
         for (let i = 2; i < fd.length; i++) {
-          const hz = i * sr / 2048; if (hz > 5000) break;
-          const m = Math.pow(10, fd[i] / 20); num += hz * m; den += m;
+          const hz = i * sr / 2048; if (hz > 6000) break;
+          const m = Math.pow(10, fd[i] / 20);
+          num += hz * m; den += m;
+          if (hz < 1000) bajo += m; else if (hz > 2000) alto += m;
         }
-        bufF0.push(f0); bufCent.push(den ? num / den : 0);
-        if (bufF0.length > 300) { bufF0.shift(); bufCent.shift(); }
+        const ahora = Date.now();
+        marcos.push({ t: ahora, st: 12 * Math.log2(f0 / 100), c: den ? num / den : 0, b: Math.log10((alto + 1e-6) / (bajo + 1e-6)) });
+        if (marcos.length > 400) marcos.shift();
+        detectarCambio(ahora);
       }, 45);
     } catch (e) { console.debug("[Traductor Flotante] análisis de voz no disponible", e); }
   }
   function detenerAnalisis() {
     clearInterval(tAnalisis); tAnalisis = null;
     if (ctxAnalisis) { ctxAnalisis.close().catch(() => {}); ctxAnalisis = null; }
-    bufF0 = []; bufCent = []; hablantes = []; hablanteActual = 0;
+    marcos = []; hablantes = []; hablanteActual = 0; cambioDetectado = false;
   }
-  function distanciaVoz(f0, c, h) { return Math.abs(12 * Math.log2(f0 / h.f0)) / 3.2 + Math.abs(c - h.c) / 750; }
+  function perfil(lista) {
+    if (lista.length < 5) return null;
+    return { st: mediana(lista.map(m => m.st)), c: mediana(lista.map(m => m.c)), b: mediana(lista.map(m => m.b)) };
+  }
+  const distancia = (a, b) => Math.hypot((a.st - b.st) / ESCALA.st, (a.c - b.c) / ESCALA.c, (a.b - b.b) / ESCALA.b);
+  // ¿cambió la voz respecto de lo que va del tramo actual? (corta la línea aunque no haya pausa)
+  let tUltimoCambio = 0;
+  const cercano = p => hablantes.reduce((m, h, i) => { const d = distancia(p, h); return d < m.d ? { d, i } : m; }, { d: Infinity, i: -1 });
+  function detectarCambio(ahora) {
+    if (!modoVoces || cambioDetectado || ahora - tUltimoCambio < 1200) return;   // nadie cambia de turno tan rápido
+    const tramo = marcos.filter(m => m.t >= inicioTramo && m.t < ahora - 450);
+    const reciente = marcos.filter(m => m.t >= ahora - 450);
+    const pt = perfil(tramo), pr = perfil(reciente);
+    if (!pt || !pr || tramo.length < 12) return;
+    if (distancia(pt, pr) <= 1.9) return;
+    // comparar a quién se parece lo que va del tramo con a quién se parece la voz reciente
+    const ct = cercano(pt), cr = cercano(pr);
+    const distintos = ct.i < 0 || ct.i !== cr.i;
+    const hayLugar = hablantes.length < conf.numVoces && (cr.d > 1.5 || ct.d > 1.5);
+    if (distintos || hayLugar) { cambioDetectado = true; tCambio = ahora; tUltimoCambio = ahora; }
+  }
+  // asigna el tramo terminado a uno de los N hablantes (N elegido por el usuario)
   function hablanteDe(consumir) {
-    if (bufF0.length < 6) return hablanteActual || 1;
-    const f0 = mediana(bufF0), c = mediana(bufCent);
+    const hasta = consumir && cambioDetectado ? tCambio - 250 : Date.now();
+    const p = perfil(marcos.filter(m => m.t >= inicioTramo && m.t <= hasta));
+    if (!p) { if (consumir) { inicioTramo = hasta; cambioDetectado = false; } return hablanteActual || 1; }
     let mejor = -1, dmin = Infinity;
-    hablantes.forEach((h, i) => { const d = distanciaVoz(f0, c, h); if (d < dmin) { dmin = d; mejor = i; } });
-    const nueva = mejor < 0 || (dmin > 1 && hablantes.length < 4);
+    hablantes.forEach((h, i) => { const d = distancia(p, h); if (d < dmin) { dmin = d; mejor = i; } });
+    const nueva = mejor < 0 || (dmin > 1.5 && hablantes.length < conf.numVoces);
     if (!consumir) return nueva ? hablantes.length + 1 : mejor + 1;
-    bufF0 = []; bufCent = [];
-    if (nueva) { hablantes.push({ f0, c, n: 1 }); mejor = hablantes.length - 1; }
-    else { const h = hablantes[mejor]; h.n++; const a = Math.max(0.15, 1 / h.n); h.f0 = h.f0 * (1 - a) + f0 * a; h.c = h.c * (1 - a) + c * a; }
+    if (nueva) { hablantes.push({ ...p, n: 1 }); mejor = hablantes.length - 1; }
+    else {
+      const h = hablantes[mejor]; h.n++;
+      const a = Math.max(0.12, 1 / h.n);
+      h.st += (p.st - h.st) * a; h.c += (p.c - h.c) * a; h.b += (p.b - h.b) * a;
+    }
     hablanteActual = mejor + 1;
+    inicioTramo = hasta; cambioDetectado = false;
     return hablanteActual;
   }
 
@@ -726,9 +758,9 @@
   const MAX_PALABRAS = 9;
   const CORTES = new Set(["and", "but", "so", "because", "then", "that", "which", "or", "when", "if", "while", "after", "before",
     "y", "pero", "entonces", "porque", "que", "o", "cuando", "si", "mientras", "luego", "e", "mas", "ou", "mais", "et", "mais", "und", "aber"]);
-  function puntoDeCorte(pal) {
-    for (let i = MAX_PALABRAS; i >= MAX_PALABRAS - 4 && i > 2; i--) if (CORTES.has((pal[i] || "").toLowerCase())) return i;
-    return MAX_PALABRAS;
+  function puntoDeCorte(pal, max = MAX_PALABRAS) {
+    for (let i = max; i >= max - 4 && i > 2; i--) if (CORTES.has((pal[i] || "").toLowerCase())) return i;
+    return max;
   }
   const PREGUNTA = {
     en: /^(what|why|how|where|who|whom|whose|when|which|is|are|am|was|were|do|does|did|can|could|would|will|should|shall|may|might|have|has|had|isn't|aren't|don't|doesn't|didn't|can't|won't|wouldn't|shouldn't|haven't|hasn't|right|really)\b|\b(right|okay|ok|isn't it|don't you|aren't you)$/i,
@@ -786,36 +818,57 @@
       if (disp === "available") rec.processLocally = true;
       else if (disp === "downloadable") SR.install({ langs: [conf.idiomaVoz], processLocally: true }).catch(() => {});
     } catch (e) { /* sin modo local: usa el servicio de Google */ }
-    // offset = palabras de cada resultado ya mostradas como frase cerrada
-    const offsets = new Map(), iniciosOracion = new Set();
-    let ultimoIdx = -1, mostradasEnIdx = 0, tUltimo = 0;
-    rec.onresult = e => {
+    // ---- armado de frases: "ordenado" (frase completa de una vez, como YouTube) o "inmediato"
+    const offsets = new Map();
+    let pend = null, tPausa = null;            // pend = {j, pal, off, desde} texto aún no mostrado como frase
+    const ordenado = () => conf.estiloSubs !== "inmediato";
+    const maxPal = () => ordenado() ? 8 : MAX_PALABRAS;
+    function cerrarFrase(j, pal, desde, hasta, cierre) {
+      const texto = pal.slice(desde, hasta).join(" ");
+      if (!texto) return;
+      traducirYMostrar(puntuar(texto, cierre, desde === 0 || inicios.has(j + ":" + desde)), true);
+      if (cierre) inicios.add(j + ":" + hasta);
+      offsets.set(j, hasta);
+      parcialPendiente = ""; parcialMostrado = "";
+      inicioFrase = Date.now();
+    }
+    const inicios = new Set();
+    let inicioFrase = Date.now();
+    function procesar(j, pal, esFinal, porPausa) {
+      let off = Math.min(offsets.get(j) || 0, pal.length);
       const ahora = Date.now();
-      huboResultados = true;
+      // la voz cambió (Varias voces): lo que había hasta ahora es de la persona anterior
+      if (modoVoces && cambioDetectado && pal.length - off >= 2) {
+        const hasta = Math.max(off + 1, pal.length - 1);   // la última palabra probablemente ya es de la nueva voz
+        cerrarFrase(j, pal, off, hasta, true); off = hasta;
+      }
+      while (pal.length - off > maxPal() + (ordenado() ? 0 : 2)) {
+        const corte = puntoDeCorte(pal.slice(off), maxPal());
+        cerrarFrase(j, pal, off, off + corte, false); off += corte;
+      }
+      const resto = pal.length - off;
+      if (!resto) return;
+      if (esFinal || porPausa) cerrarFrase(j, pal, off, pal.length, true);
+      else if (ordenado() && resto >= 3 && ahora - inicioFrase > 2600) {
+        // cortar antes de un conector ("and", "pero"…) si lo hay, para que la frase quede natural
+        let k = -1;
+        for (let i = pal.length - 1; i >= off + 2; i--) if (CORTES.has(pal[i].toLowerCase())) { k = i; break; }
+        cerrarFrase(j, pal, off, k > 0 ? k : pal.length, false);
+      }
+      else if (!ordenado()) programarParcial(puntuar(pal.slice(off).join(" "), false, off === 0 || inicios.has(j + ":" + off)));
+    }
+    rec.onresult = e => {
+      huboResultados = true; tUltimoResultado = Date.now();
       for (let j = e.resultIndex; j < e.results.length; j++) {
         const r = e.results[j];
         const pal = r[0].transcript.trim().split(/\s+/).filter(Boolean);
-        let off = Math.min(offsets.get(j) || 0, pal.length);
-        // pausa larga dentro del mismo resultado: lo ya mostrado cuenta como frase terminada
-        if (j === ultimoIdx && ahora - tUltimo > 1300 && mostradasEnIdx > off) { off = Math.min(mostradasEnIdx, pal.length); iniciosOracion.add(j + ":" + off); }
-        let resto = pal.slice(off);
-        const inicioOracion = () => off === 0 || iniciosOracion.has(j + ":" + off);
-        while (resto.length > MAX_PALABRAS + 2) {                 // frase demasiado larga: cortar
-          const corte = puntoDeCorte(resto);
-          traducirYMostrar(puntuar(resto.slice(0, corte).join(" "), false, inicioOracion()), true);
-          off += corte; resto = pal.slice(off);
-        }
-        if (r.isFinal) {
-          if (resto.length) traducirYMostrar(puntuar(resto.join(" "), true, inicioOracion()), true);
-          off = pal.length;
-          parcialPendiente = ""; parcialMostrado = "";
-        } else if (resto.length) {
-          programarParcial(puntuar(resto.join(" "), false, inicioOracion()));
-        }
-        offsets.set(j, off);
-        ultimoIdx = j; mostradasEnIdx = off + (r.isFinal ? 0 : resto.length);
+        if (!(offsets.get(j) || 0) && !pend) inicioFrase = Date.now();
+        procesar(j, pal, r.isFinal, false);
+        pend = r.isFinal ? null : { j, pal };
       }
-      tUltimo = ahora; tUltimoResultado = ahora;
+      // pausa al hablar (sin resultados nuevos ~0,7 s): cerrar la frase en curso
+      clearTimeout(tPausa);
+      tPausa = setTimeout(() => { if (pend && vozActiva) { procesar(pend.j, pend.pal, false, true); pend = null; } }, 700);
     };
     rec.onerror = e => {
       if (["not-allowed", "service-not-allowed", "audio-capture"].includes(e.error)) {
@@ -866,8 +919,8 @@
     vozActiva = true; huboResultados = false; avisoPlanB = false; tUltimoResultado = Date.now();
     convHist = []; convParcial = null;
     actualizarEstado();
-    if (modoVoces) iniciarAnalisis(pistaVoz);
-    aviso(`${modoVoces ? "👥 Separando voces" : "🎤 Escuchando el video"} (${conf.idiomaVoz.split("-")[0]} → ${conf.idioma})…`, 3000);
+    if (modoVoces) { inicioTramo = Date.now(); iniciarAnalisis(pistaVoz); }
+    aviso(`${modoVoces ? `👥 Separando ${conf.numVoces} voces` : "🎤 Escuchando el video"} (${conf.idiomaVoz.split("-")[0]} → ${conf.idioma})…`, 3000);
     iniciarReconocimiento();
     clearInterval(vigilante);
     vigilante = setInterval(() => {
@@ -956,6 +1009,16 @@
     .op .etq small { display: block; font-weight: 500; color: #16a34a; font-size: 11px; }
     .op:not(.on) .etq small { display: none; }
 
+    .selector { position: absolute; top: 50%; right: 44px; transform: translateY(-50%); background: #fff; color: #111; border-radius: 12px; padding: 10px 12px;
+      box-shadow: 0 6px 20px rgba(0,0,0,.3); display: none; width: 190px; text-align: center; z-index: 2; }
+    .zona.izq .selector { right: auto; left: 44px; }
+    .op.eligiendo .selector { display: block; }
+    .op.eligiendo .etq { display: none; }
+    .selector .st { font-size: 12.5px; font-weight: 600; margin-bottom: 8px; }
+    .selector .cnt { display: flex; align-items: center; justify-content: center; gap: 14px; }
+    .selector .cnt b { font-size: 22px; min-width: 22px; }
+    .selector .mm { width: 32px; height: 32px; border-radius: 50%; border: 1px solid #ddd; background: #f6f6f6; font-size: 18px; cursor: pointer; display: grid; place-items: center; box-shadow: none; }
+    .selector .ir { margin-top: 10px; width: 100%; height: auto; border: 0; border-radius: 8px; padding: 7px; background: #1a73e8; color: #fff; font-weight: 600; cursor: pointer; }
     .aviso { position: absolute; right: 50px; top: 50%; transform: translateY(-50%); width: max-content; max-width: 290px; background: #111; color: #fff;
       font-size: 13px; line-height: 1.35; padding: 8px 12px; border-radius: 10px; box-shadow: 0 4px 14px rgba(0,0,0,.3); opacity: 0; pointer-events: none; transition: opacity .2s; }
     .zona.izq .aviso { right: auto; left: 50px; }
@@ -983,7 +1046,13 @@
       <div class="op" id="op-img"><button title="Alt+I">✋</button><span class="etq">Traducir imágenes<small>Activo · desliza la página</small></span></div>
       <div class="op" id="op-video"><button>🎬</button><span class="etq">Video con subtítulos<small>Activo</small></span></div>
       <div class="op" id="op-voz"><button title="Alt+V: escuchar toda la pestaña">🎤</button><span class="etq">Video sin subtítulos<small>Escuchando el audio…</small></span></div>
-      <div class="op" id="op-voces"><button>👥</button><span class="etq">Varias voces<small>Separando P1, P2…</small></span></div>
+      <div class="op" id="op-voces"><button>👥</button><span class="etq">Varias voces<small>Separando P1, P2…</small></span>
+        <div class="selector" id="sel-voces">
+          <div class="st">¿Cuántas personas hablan?</div>
+          <div class="cnt"><button class="mm" data-n="-1">−</button><b id="sel-n">2</b><button class="mm" data-n="1">+</button></div>
+          <button class="ir" id="sel-ir">Empezar</button>
+        </div>
+      </div>
       <div class="op" id="op-conf"><button>⚙️</button><span class="etq">Configuración</span></div>
     </div>
     <div class="bolita" id="bolita" title="Traductor Flotante (clic: opciones · arrastrar: mover)">${ICONO(24)}<span class="anillo"></span><span class="punto"></span></div>
@@ -996,6 +1065,13 @@
       <select id="m-ocr">${opcionesIdioma(IDIOMAS_OCR, conf.idiomaOCR)}</select>
       <label>Idioma del audio (videos sin subtítulos)</label>
       <select id="m-voz">${opcionesIdioma(IDIOMAS_VOZ, conf.idiomaVoz)}</select>
+      <label>Estilo de subtítulos (videos sin subtítulos)</label>
+      <select id="m-estilo">
+        <option value="ordenado">Ordenado: frases completas (como YouTube)</option>
+        <option value="inmediato">Inmediato: palabra por palabra</option>
+      </select>
+      <label>Personas en “Varias voces”</label>
+      <select id="m-nvoces"><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option></select>
       <label>Motor de traducción</label>
       <select id="m-motor">
         <option value="auto">Automático (Chrome local, si no Google)</option>
@@ -1037,7 +1113,7 @@
 
   const abrirOpciones = abrir => {
     zona.classList.toggle("abierta", abrir);
-    if (!abrir) menu.classList.remove("ver");
+    if (!abrir) { menu.classList.remove("ver"); opVoces.classList.remove("eligiendo"); }
   };
 
   // --- posición y arrastre
@@ -1087,7 +1163,28 @@
   alClic(opImg, alternarImagenes);
   alClic(opVideo, alternarVideo);
   alClic(opVoz, alternarVoz);
-  alClic(opVoces, alternarVoces);
+  // Varias voces: primero preguntar cuántas personas hablan
+  const selN = $("sel-n");
+  opVoces.querySelector(":scope > button").addEventListener("click", e => { e.stopPropagation(); clicVoces(); });
+  opVoces.querySelector(".etq").addEventListener("click", e => { e.stopPropagation(); clicVoces(); });
+  function clicVoces() {
+    if (vozActiva && modoVoces) { desactivarVoz(); setTimeout(() => abrirOpciones(false), 350); return; }
+    selN.textContent = conf.numVoces;
+    opVoces.classList.toggle("eligiendo");
+  }
+  $("sel-voces").addEventListener("click", e => {
+    e.stopPropagation();
+    const b = e.target.closest("[data-n]");
+    if (b) { conf.numVoces = Math.min(6, Math.max(2, conf.numVoces + Number(b.dataset.n))); selN.textContent = conf.numVoces; }
+  });
+  $("sel-ir").addEventListener("click", e => {
+    e.stopPropagation();
+    guardarConf(); $("m-nvoces").value = conf.numVoces;
+    opVoces.classList.remove("eligiendo");
+    if (vozActiva) desactivarVoz(true);
+    activarVoz(null, true);
+    setTimeout(() => abrirOpciones(false), 350);
+  });
   alClic($("op-conf"), () => menu.classList.toggle("ver"), false);
   $("m-cerrar").addEventListener("click", () => menu.classList.remove("ver"));
 
@@ -1118,6 +1215,8 @@
   });
   $("m-voz").addEventListener("change", e => { conf.idiomaVoz = e.target.value; guardarConf(); if (vozActiva) { const v = modoVoces; desactivarVoz(true); activarVoz(null, v); } });
   $("m-motor").addEventListener("change", e => { conf.motor = e.target.value; chromeDeshabilitado = false; cache.clear(); guardarConf(); });
+  $("m-estilo").addEventListener("change", e => { conf.estiloSubs = e.target.value; guardarConf(); });
+  $("m-nvoces").addEventListener("change", e => { conf.numVoces = Number(e.target.value); guardarConf(); if (vozActiva && modoVoces) { desactivarVoz(true); activarVoz(null, true); } });
   $("m-original").addEventListener("change", e => { conf.verOriginal = e.target.checked; guardarConf(); });
   $("m-siempre").addEventListener("change", e => {
     conf.siempre = conf.siempre.filter(h => h !== HOST);
@@ -1156,6 +1255,7 @@
     conf = { ...CONF_DEF, ...c };
     $("m-idioma").value = conf.idioma; $("m-ocr").value = conf.idiomaOCR; $("m-motor").value = conf.motor;
     $("m-voz").value = conf.idiomaVoz; $("m-original").checked = !!conf.verOriginal;
+    $("m-estilo").value = conf.estiloSubs; $("m-nvoces").value = String(conf.numVoces);
     $("m-siempre").checked = conf.siempre.includes(HOST);
     const p = posiciones[HOST];
     colocar(p ? p.x * innerWidth : innerWidth - 64, p ? p.y * innerHeight : innerHeight * 0.7);
