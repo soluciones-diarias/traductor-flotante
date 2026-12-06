@@ -374,9 +374,9 @@
     :host { all: initial; }
     .img { position: absolute; pointer-events: none; }
     .caja { position: absolute; display: flex; align-items: center; justify-content: center; text-align: center;
-      background: rgba(255,255,255,.97); color: #111; border-radius: 7px; padding: 1px 3px; box-sizing: border-box;
+      background: #fff; color: #111; border-radius: 8px; padding: 1px 3px; box-sizing: border-box;
       font: 600 14px/1.15 "Segoe UI", "Comic Sans MS", system-ui, sans-serif; overflow: hidden; pointer-events: auto;
-      box-shadow: 0 0 0 1px rgba(0,0,0,.08); transition: opacity .15s; word-break: break-word; hyphens: auto; }
+      transition: opacity .15s; word-break: break-word; hyphens: auto; }
     .caja:hover { opacity: .06; }
     .marca { position: absolute; background: #111; color: #fff; font: 600 11px system-ui, sans-serif; padding: 3px 8px;
       border-radius: 20px; pointer-events: none; }
@@ -397,8 +397,8 @@
     posicionar();
   }
 
-  function ajustarTexto(caja) {
-    let t = Math.min(26, Math.max(10, caja.clientHeight * 0.45));
+  function ajustarTexto(caja, altoLinea) {
+    let t = Math.min(36, Math.max(10, altoLinea ? altoLinea * 1.1 : caja.clientHeight * 0.45));
     caja.style.fontSize = t + "px";
     while (t > 8 && (caja.scrollHeight > caja.clientHeight + 1 || caja.scrollWidth > caja.clientWidth + 1)) {
       t -= 1; caja.style.fontSize = t + "px";
@@ -416,6 +416,8 @@
       c.className = "caja";
       c.textContent = b.trad;
       c.title = "Original: " + b.texto;
+      if (b.fondo) { c.style.background = b.fondo; c.style.color = b.tinta || "#111"; }
+      c.dataset.lineas = b.lineas || 1;
       c.dataset.x = b.caja.x; c.dataset.y = b.caja.y; c.dataset.w = b.caja.w; c.dataset.h = b.caja.h;
       div.appendChild(c);
     });
@@ -446,12 +448,12 @@
           div.dataset.fx = fx;
           for (const c of div.children) {
             const w = c.dataset.w * fx, h = c.dataset.h * fy;
-            const px = Math.max(6, w * 0.07), py = Math.max(4, h * 0.12);
+            const px = Math.max(4, w * 0.035), py = Math.max(3, h * 0.1);
             Object.assign(c.style, {
               left: c.dataset.x * fx - px + "px", top: c.dataset.y * fy - py + "px",
               width: w + px * 2 + "px", height: h + py * 2 + "px",
             });
-            ajustarTexto(c);
+            ajustarTexto(c, h / (c.dataset.lineas || 1));
           }
         }
       });
