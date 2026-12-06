@@ -5,7 +5,7 @@ Una bolita flotante, al estilo del traductor de los Samsung Galaxy, para traduci
 - **Clic en la bolita** traduce la página al español. Mientras deslizas, también traduce lo que va apareciendo (scroll infinito, comentarios, chats). Otro clic vuelve al original.
 - **✋ Manito:** traduce el texto **dentro de las imágenes** (cómics, manga, memes, capturas). Mientras deslizas, cada imagen visible se lee con OCR y la traducción aparece encima, en el mismo lugar del texto. Si pasas el mouse sobre una traducción, ves el original.
 - **🎬 Videos:** traduce los subtítulos (en YouTube activa los subtítulos, incluidos los automáticos, y los muestra en español; en otros sitios usa las pistas de subtítulos del video).
-- **🎤 Videos sin subtítulos:** el botón abre los *Subtítulos en vivo* de Chrome, que escuchan el audio y lo traducen.
+- **🎤 Videos sin subtítulos:** el botón abre Accesibilidad para activar los *Subtítulos instantáneos* de Chrome (con traducción), que escuchan el audio y lo traducen.
 - **⚙️ Opciones:** idioma de destino, idioma del texto de las imágenes, motor de traducción, "Traducir siempre este sitio" y ocultar la bolita por sitio.
 - **Extras:** clic derecho → *Traducir selección* / *Traducir el texto de esta imagen*; atajos **Alt+T** (página) y **Alt+I** (imágenes); el icono de la barra muestra u oculta la bolita.
 

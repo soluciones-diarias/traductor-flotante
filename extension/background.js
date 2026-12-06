@@ -84,7 +84,7 @@ chrome.runtime.onMessage.addListener((msg, sender, responder) => {
   }
 
   if (msg.tipo === "abrir-subtitulos-chrome") {
-    chrome.tabs.create({ url: "chrome://settings/captions" });
+    chrome.tabs.create({ url: "chrome://settings/accessibility" });
     responder({ ok: true });
     return false;
   }

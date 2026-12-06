@@ -572,7 +572,7 @@
   const alternarVideo = () => videoActivo ? desactivarVideo() : activarVideo();
 
   function ofrecerSubtitulosChrome(motivo) {
-    aviso(`${motivo} Usa <b>🎤 Subtítulos en vivo de Chrome</b>: escucha el audio y lo traduce.<br><button data-accion="subs-chrome">Activarlos</button>`, 9000, true);
+    aviso(`${motivo} Usa los <b>🎤 Subtítulos instantáneos de Chrome</b> (Accesibilidad): escuchan el audio y lo traducen.<br><button data-accion="subs-chrome">Abrir Accesibilidad</button>`, 9000, true);
   }
 
   // =============================================================== interfaz (bolita)
@@ -651,7 +651,7 @@
         <option value="google">Solo Google</option>
       </select>
       <div class="fila"><input type="checkbox" id="m-siempre"> <span>Traducir siempre <b>${HOST.replace(/^www\./, "")}</b></span></div>
-      <button class="btn claro" data-accion="subs-chrome">🎤 Subtítulos en vivo (videos sin subtítulos)</button>
+      <button class="btn claro" data-accion="subs-chrome">🎤 Subtítulos instantáneos (videos sin subtítulos)</button>
       <button class="btn claro" data-accion="ocultar">Ocultar la bolita en este sitio</button>
       <div class="pie">Clic en la bolita: traducir / original · Arrástrala para moverla<br>
         Atajos: Alt+T página · Alt+I imágenes · <a data-accion="atajos">cambiar</a><br>
