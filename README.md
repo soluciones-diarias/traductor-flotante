@@ -8,7 +8,10 @@ Un clic en la bolita negra despliega las opciones (vuelve a hacer clic o haz cli
 2. **✋ Traducir imágenes:** lee el texto de las imágenes visibles (OCR) y pone la traducción encima, del color del globo. Si pasas el mouse sobre una traducción, ves el original.
 3. **🎬 Video con subtítulos:** traduce los subtítulos existentes (en YouTube los activa solo, incluidos los automáticos).
 4. **🎤 Video sin subtítulos:** **escucha el audio del video**, genera los subtítulos y los traduce casi en tiempo real, sobre el video (también en pantalla completa). Si un sitio bloquea el audio, usa **Alt+V** o clic derecho → *Generar subtítulos escuchando esta pestaña*. En Netflix y otros sitios con DRM usa el *Subtitulado instantáneo* de Chrome (botón en Configuración).
-5. **⚙️ Configuración:** idioma de destino, idioma del texto de las imágenes, idioma del audio, motor de traducción, mostrar el original en los subtítulos, "Traducir siempre este sitio" y ocultar la bolita.
+5. **👥 Varias voces:** igual que 🎤, pero separa a cada persona por su voz (tono y timbre) y la marca como **P1, P2, P3, P4** con un color distinto. Funciona muy bien con voces claramente distintas (hombre/mujer, grave/aguda) y regular con voces parecidas o con música de fondo.
+6. **⚙️ Configuración:** idioma de destino, idioma del texto de las imágenes, idioma del audio, motor de traducción, mostrar el original en los subtítulos, "Traducir siempre este sitio" y ocultar la bolita.
+
+En los modos de audio los subtítulos se muestran como conversación: las dos últimas frases, la anterior más tenue.
 
 Atajos: **Alt+T** (página), **Alt+I** (imágenes), **Alt+V** (escuchar la pestaña). El icono de la barra muestra u oculta la bolita.
 

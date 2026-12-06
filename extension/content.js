@@ -496,6 +496,11 @@
       font: 600 clamp(15px, 2.1vw, 28px)/1.3 "Segoe UI", system-ui, sans-serif; text-shadow: 0 1px 2px #000; }
     .linea.parcial { color: #e5e7eb; }
     .txt { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .filaconv { margin-top: 5px; }
+    .filaconv.vieja { opacity: .62; }
+    .filaconv.vieja .linea { font-size: clamp(13px, 1.7vw, 23px); }
+    .hab { display: inline-block; color: #111; font-size: .62em; font-weight: 800; padding: 1px 6px; border-radius: 6px; margin-right: 8px; vertical-align: .18em; }
+    .filaconv .txt { display: inline; }
     .orig { display: block; margin-top: 3px; font: 500 clamp(11px, 1.2vw, 15px)/1.3 "Segoe UI", system-ui, sans-serif; color: #cbd5e1; opacity: .9; }
   </style><div class="caja" id="caja"><span class="linea" id="linea"></span></div>`);
   const subsCaja = subsSombra.getElementById("caja"), subsLinea = subsSombra.getElementById("linea");
@@ -504,6 +509,7 @@
 
   function mostrarSubtitulo(video, texto, original, parcial) {
     videoSubs = video;
+    if (!subsCaja.contains(subsLinea)) { subsCaja.textContent = ""; subsCaja.appendChild(subsLinea); }
     subsLinea.textContent = "";
     const tx = document.createElement("span"); tx.className = "txt"; tx.textContent = texto; subsLinea.appendChild(tx);
     subsLinea.classList.toggle("parcial", !!parcial);
@@ -515,7 +521,42 @@
     tOcultarSub = setTimeout(ocultarSubtitulo, parcial ? 3500 : 3000);
     seguirVideo();
   }
-  function ocultarSubtitulo() { subsCaja.classList.remove("ver"); }
+  // Modo conversación (audio): las 2 últimas frases, con etiqueta P1/P2… si se separan voces
+  const COLORES_P = ["#60a5fa", "#f472b6", "#facc15", "#4ade80"];
+  let convHist = [], convParcial = null, convSeq = 0, convUltimoFinal = 0;
+  function mostrarConversacion(video, item) {
+    videoSubs = video;
+    if (item.parcial) {
+      if (item.seq < convUltimoFinal) return;          // llegó tarde
+      convParcial = item;
+    } else {
+      convUltimoFinal = Math.max(convUltimoFinal, item.seq);
+      convHist.push(item); convHist.sort((a, b) => a.seq - b.seq); convHist = convHist.slice(-2);
+      if (convParcial && convParcial.seq <= item.seq) convParcial = null;
+    }
+    const lineas = [...convHist, ...(convParcial ? [convParcial] : [])].slice(-2);
+    subsCaja.textContent = "";
+    lineas.forEach((l, i) => {
+      const fila = document.createElement("div"); fila.className = "filaconv" + (i < lineas.length - 1 ? " vieja" : "");
+      const caja = document.createElement("span"); caja.className = "linea" + (l.parcial ? " parcial" : "");
+      if (l.hablante) {
+        const p = document.createElement("b"); p.className = "hab"; p.textContent = "P" + l.hablante;
+        p.style.background = COLORES_P[(l.hablante - 1) % 4]; caja.appendChild(p);
+        caja.style.borderLeft = "4px solid " + COLORES_P[(l.hablante - 1) % 4];
+      }
+      const tx = document.createElement("span"); tx.className = "txt"; tx.textContent = l.texto; caja.appendChild(tx);
+      if (l.original && conf.verOriginal) { const o = document.createElement("span"); o.className = "orig"; o.textContent = l.original; caja.appendChild(o); }
+      fila.appendChild(caja); subsCaja.appendChild(fila);
+    });
+    subsCaja.classList.add("ver");
+    clearTimeout(tOcultarSub);
+    tOcultarSub = setTimeout(() => { convHist = []; convParcial = null; ocultarSubtitulo(); }, 3500);
+    seguirVideo();
+  }
+  function ocultarSubtitulo() {
+    subsCaja.classList.remove("ver");
+    if (!subsCaja.contains(subsLinea)) { subsCaja.textContent = ""; subsCaja.appendChild(subsLinea); }
+  }
   function seguirVideo() {
     if (rafSubs) return;
     const paso = () => {
@@ -619,6 +660,68 @@
     return vids[0] || null;
   }
 
+  // ---- separar hablantes: tono (F0) y timbre (centroide espectral) de cada frase
+  let modoVoces = false, ultimoModoVoces = false;
+  let ctxAnalisis = null, tAnalisis = null, bufF0 = [], bufCent = [], hablantes = [], hablanteActual = 0;
+  const mediana = a => { const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
+  function tono(buf, sr) {
+    // autocorrelación sobre la señal reducida a la mitad (más rápido)
+    const n = buf.length >> 1, x = new Float32Array(n);
+    for (let i = 0; i < n; i++) x[i] = buf[i * 2];
+    const fs = sr / 2, minL = Math.floor(fs / 400), maxL = Math.floor(fs / 70);
+    let energia = 0; for (let i = 0; i < n; i++) energia += x[i] * x[i];
+    if (!energia) return null;
+    let mejor = -1, mejorL = 0;
+    for (let L = minL; L <= maxL; L++) {
+      let s = 0; for (let i = 0; i < n - L; i++) s += x[i] * x[i + L];
+      s /= (n - L);
+      if (s > mejor) { mejor = s; mejorL = L; }
+    }
+    return mejor / (energia / n) > 0.35 ? fs / mejorL : null;
+  }
+  function iniciarAnalisis(pista) {
+    try {
+      ctxAnalisis = new AudioContext();
+      const src = ctxAnalisis.createMediaStreamSource(new MediaStream([pista]));
+      const an = ctxAnalisis.createAnalyser(); an.fftSize = 2048; src.connect(an);
+      const td = new Float32Array(2048), fd = new Float32Array(1024), sr = ctxAnalisis.sampleRate;
+      tAnalisis = setInterval(() => {
+        an.getFloatTimeDomainData(td);
+        let rms = 0; for (let i = 0; i < td.length; i++) rms += td[i] * td[i];
+        if (Math.sqrt(rms / td.length) < 0.012) return;          // silencio
+        const f0 = tono(td, sr);
+        if (!f0) return;
+        an.getFloatFrequencyData(fd);
+        let num = 0, den = 0;
+        for (let i = 2; i < fd.length; i++) {
+          const hz = i * sr / 2048; if (hz > 5000) break;
+          const m = Math.pow(10, fd[i] / 20); num += hz * m; den += m;
+        }
+        bufF0.push(f0); bufCent.push(den ? num / den : 0);
+        if (bufF0.length > 300) { bufF0.shift(); bufCent.shift(); }
+      }, 45);
+    } catch (e) { console.debug("[Traductor Flotante] análisis de voz no disponible", e); }
+  }
+  function detenerAnalisis() {
+    clearInterval(tAnalisis); tAnalisis = null;
+    if (ctxAnalisis) { ctxAnalisis.close().catch(() => {}); ctxAnalisis = null; }
+    bufF0 = []; bufCent = []; hablantes = []; hablanteActual = 0;
+  }
+  function distanciaVoz(f0, c, h) { return Math.abs(12 * Math.log2(f0 / h.f0)) / 3.2 + Math.abs(c - h.c) / 750; }
+  function hablanteDe(consumir) {
+    if (bufF0.length < 6) return hablanteActual || 1;
+    const f0 = mediana(bufF0), c = mediana(bufCent);
+    let mejor = -1, dmin = Infinity;
+    hablantes.forEach((h, i) => { const d = distanciaVoz(f0, c, h); if (d < dmin) { dmin = d; mejor = i; } });
+    const nueva = mejor < 0 || (dmin > 1 && hablantes.length < 4);
+    if (!consumir) return nueva ? hablantes.length + 1 : mejor + 1;
+    bufF0 = []; bufCent = [];
+    if (nueva) { hablantes.push({ f0, c, n: 1 }); mejor = hablantes.length - 1; }
+    else { const h = hablantes[mejor]; h.n++; const a = Math.max(0.15, 1 / h.n); h.f0 = h.f0 * (1 - a) + f0 * a; h.c = h.c * (1 - a) + c * a; }
+    hablanteActual = mejor + 1;
+    return hablanteActual;
+  }
+
   // ---- frases cortas y puntuación deducida
   const MAX_PALABRAS = 9;
   const CORTES = new Set(["and", "but", "so", "because", "then", "that", "which", "or", "when", "if", "while", "after", "before",
@@ -647,6 +750,7 @@
     let s = texto.trim();
     if (!s) return s;
     if (inicio) s = s.charAt(0).toUpperCase() + s.slice(1);
+    if (conf.idiomaVoz.startsWith("en")) s = s.replace(/\bi\b/g, "I").replace(/\bi'(m|ll|ve|d)\b/g, "I'$1");
     if (!cierre || /[.!?…]$/.test(s)) return s;
     const l = conf.idiomaVoz.split("-")[0];
     if (PREGUNTA[l] && PREGUNTA[l].test(s)) return s + "?";
@@ -656,10 +760,11 @@
 
   async function traducirYMostrar(texto, final) {
     if (!texto) return;
-    try {
-      const [t] = await traducirLote([texto], conf.idiomaVoz.split("-")[0]);
-      if (vozActiva) mostrarSubtitulo(videoVoz, t, texto, !final);
-    } catch (e) { if (vozActiva) mostrarSubtitulo(videoVoz, texto, null, !final); }
+    const seq = final ? ++convSeq : convSeq + 0.5;
+    const hablante = modoVoces ? hablanteDe(final) : null;
+    let trad = texto;
+    try { [trad] = await traducirLote([texto], conf.idiomaVoz.split("-")[0]); } catch (e) { }
+    if (vozActiva) mostrarConversacion(videoVoz, { seq, texto: trad, original: texto, parcial: !final, hablante });
   }
   function programarParcial(texto) {
     parcialPendiente = texto;
@@ -727,7 +832,8 @@
     catch (err) { aviso("⚠️ No se pudo iniciar el reconocimiento de voz: " + err.message, 6000); desactivarVoz(true); }
   }
 
-  async function activarVoz(flujo) {
+  async function activarVoz(flujo, voces = ultimoModoVoces) {
+    modoVoces = ultimoModoVoces = !!voces;
     if (!SR) { aviso("Tu navegador no tiene reconocimiento de voz. Usa el Subtitulado instantáneo de Chrome (⚙️).", 6000); return; }
     if (!("processLocally" in SR.prototype)) {
       aviso("Tu Chrome necesita actualizarse para escuchar videos (chrome://settings/help). Mientras tanto usa el Subtitulado instantáneo (⚙️).", 8000, true);
@@ -744,7 +850,7 @@
       if (!videoVoz) { aviso("No hay videos en esta página.", 2500); return; }
       if (videoVoz.paused) {
         aviso("▶️ Reproduce el video y empezaré a escucharlo…", 3500);
-        videoVoz.addEventListener("playing", () => { if (!vozActiva) activarVoz(); }, { once: true });
+        videoVoz.addEventListener("playing", () => { if (!vozActiva) activarVoz(null, voces); }, { once: true });
         return;
       }
       try {
@@ -758,8 +864,10 @@
     }
     if (!videoVoz) videoVoz = { getBoundingClientRect: () => ({ left: innerWidth * 0.1, width: innerWidth * 0.8, bottom: innerHeight - 20, height: 200 }) };
     vozActiva = true; huboResultados = false; avisoPlanB = false; tUltimoResultado = Date.now();
+    convHist = []; convParcial = null;
     actualizarEstado();
-    aviso(`🎤 Escuchando el video (${conf.idiomaVoz.split("-")[0]} → ${conf.idioma})…`, 3000);
+    if (modoVoces) iniciarAnalisis(pistaVoz);
+    aviso(`${modoVoces ? "👥 Separando voces" : "🎤 Escuchando el video"} (${conf.idiomaVoz.split("-")[0]} → ${conf.idioma})…`, 3000);
     iniciarReconocimiento();
     clearInterval(vigilante);
     vigilante = setInterval(() => {
@@ -774,7 +882,8 @@
   }
 
   function desactivarVoz(silencio) {
-    vozActiva = false; actualizarEstado();
+    vozActiva = false; modoVoces = false; actualizarEstado();
+    detenerAnalisis();
     clearInterval(vigilante); clearTimeout(tParcial); tParcial = null;
     if (rec) { rec.onend = null; try { rec.abort(); } catch (e) { } rec = null; }
     if (flujoPestana) { flujoPestana.getTracks().forEach(t => t.stop()); flujoPestana = null; }
@@ -783,13 +892,22 @@
     ocultarSubtitulo();
     if (!silencio) aviso("Subtítulos generados: apagados", 1200);
   }
-  const alternarVoz = () => vozActiva ? desactivarVoz() : activarVoz();
+  const alternarVoz = () => {
+    if (vozActiva && !modoVoces) return desactivarVoz();
+    if (vozActiva) desactivarVoz(true);
+    activarVoz(null, false);
+  };
+  const alternarVoces = () => {
+    if (vozActiva && modoVoces) return desactivarVoz();
+    if (vozActiva) desactivarVoz(true);
+    activarVoz(null, true);
+  };
 
   async function vozDesdePestana(streamId) {
     try {
       const flujo = await navigator.mediaDevices.getUserMedia({ audio: { mandatory: { chromeMediaSource: "tab", chromeMediaSourceId: streamId } }, video: false });
       if (vozActiva) desactivarVoz(true);
-      activarVoz(flujo);
+      activarVoz(flujo, ultimoModoVoces);
     } catch (e) { aviso("⚠️ No se pudo capturar el audio de la pestaña: " + e.message, 6000); }
   }
 
@@ -865,6 +983,7 @@
       <div class="op" id="op-img"><button title="Alt+I">✋</button><span class="etq">Traducir imágenes<small>Activo · desliza la página</small></span></div>
       <div class="op" id="op-video"><button>🎬</button><span class="etq">Video con subtítulos<small>Activo</small></span></div>
       <div class="op" id="op-voz"><button title="Alt+V: escuchar toda la pestaña">🎤</button><span class="etq">Video sin subtítulos<small>Escuchando el audio…</small></span></div>
+      <div class="op" id="op-voces"><button>👥</button><span class="etq">Varias voces<small>Separando P1, P2…</small></span></div>
       <div class="op" id="op-conf"><button>⚙️</button><span class="etq">Configuración</span></div>
     </div>
     <div class="bolita" id="bolita" title="Traductor Flotante (clic: opciones · arrastrar: mover)">${ICONO(24)}<span class="anillo"></span><span class="punto"></span></div>
@@ -896,7 +1015,7 @@
 
   const $ = id => sombra.getElementById(id);
   const zona = $("zona"), bolita = $("bolita"), menu = $("menu"), cajaAviso = $("aviso");
-  const opPagina = $("op-pagina"), opImg = $("op-img"), opVideo = $("op-video"), opVoz = $("op-voz");
+  const opPagina = $("op-pagina"), opImg = $("op-img"), opVideo = $("op-video"), opVoz = $("op-voz"), opVoces = $("op-voces");
 
   let tAviso = null;
   function aviso(html, ms = 2000, interactivo = false) {
@@ -911,7 +1030,8 @@
     opPagina.classList.toggle("on", paginaActiva);
     opImg.classList.toggle("on", imagenesActivo);
     opVideo.classList.toggle("on", videoActivo);
-    opVoz.classList.toggle("on", vozActiva);
+    opVoz.classList.toggle("on", vozActiva && !modoVoces);
+    opVoces.classList.toggle("on", vozActiva && modoVoces);
     bolita.classList.toggle("algo", paginaActiva || imagenesActivo || videoActivo || vozActiva);
   }
 
@@ -967,6 +1087,7 @@
   alClic(opImg, alternarImagenes);
   alClic(opVideo, alternarVideo);
   alClic(opVoz, alternarVoz);
+  alClic(opVoces, alternarVoces);
   alClic($("op-conf"), () => menu.classList.toggle("ver"), false);
   $("m-cerrar").addEventListener("click", () => menu.classList.remove("ver"));
 
@@ -995,7 +1116,7 @@
     if (imagenesActivo) { quitarTodasLasCapas(); document.querySelectorAll("img").forEach(i => estadoImg.delete(i)); desactivarImagenes(); activarImagenes(); }
     if (conf.idiomaOCR !== "eng") aviso("La primera vez se descargan los datos de ese idioma (unos MB).", 3500);
   });
-  $("m-voz").addEventListener("change", e => { conf.idiomaVoz = e.target.value; guardarConf(); if (vozActiva) { desactivarVoz(true); activarVoz(); } });
+  $("m-voz").addEventListener("change", e => { conf.idiomaVoz = e.target.value; guardarConf(); if (vozActiva) { const v = modoVoces; desactivarVoz(true); activarVoz(null, v); } });
   $("m-motor").addEventListener("change", e => { conf.motor = e.target.value; chromeDeshabilitado = false; cache.clear(); guardarConf(); });
   $("m-original").addEventListener("change", e => { conf.verOriginal = e.target.checked; guardarConf(); });
   $("m-siempre").addEventListener("change", e => {
