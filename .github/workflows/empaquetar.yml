@@ -1,0 +1,64 @@
+name: Empaquetar extensión
+
+# Descarga el motor de OCR (Tesseract) y arma la extensión lista para instalar:
+#   extension/lib/...            (motor OCR + idioma inglés)
+#   dist/traductor-flotante.zip  (descárgalo, descomprímelo y cárgalo en chrome://extensions)
+on:
+  push:
+    branches: [main]
+    paths: ["extension/**", ".github/workflows/empaquetar.yml", "!extension/lib/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: empaquetar
+  cancel-in-progress: true
+
+jobs:
+  empaquetar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Descargar motor OCR (Tesseract.js) e idioma inglés
+        run: |
+          mkdir -p /tmp/ocr && cd /tmp/ocr
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund tesseract.js@5 tesseract.js-core@5 @tesseract.js-data/eng
+          L="$GITHUB_WORKSPACE/extension/lib"
+          rm -rf "$L" && mkdir -p "$L/core" "$L/lang"
+          cp node_modules/tesseract.js/dist/tesseract.min.js "$L/"
+          cp node_modules/tesseract.js/dist/worker.min.js "$L/"
+          cp node_modules/tesseract.js-core/tesseract-core*.wasm.js "$L/core/"
+          cp node_modules/tesseract.js-core/tesseract-core*.wasm "$L/core/" 2>/dev/null || true
+          cp node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz "$L/lang/"
+          echo "tesseract.js $(node -p "require('./node_modules/tesseract.js/package.json').version")" > "$L/VERSIONES.txt"
+          echo "tesseract.js-core $(node -p "require('./node_modules/tesseract.js-core/package.json').version")" >> "$L/VERSIONES.txt"
+          ls -la "$L" "$L/core" "$L/lang"
+          test -s "$L/tesseract.min.js" && test -s "$L/worker.min.js" && test -s "$L/lang/eng.traineddata.gz"
+          ls "$L/core" | grep -q "simd-lstm.wasm.js"
+
+      - name: Verificar manifest
+        run: node -e "JSON.parse(require('fs').readFileSync('extension/manifest.json','utf8')); console.log('manifest OK')"
+
+      - name: Crear zip
+        run: |
+          mkdir -p dist
+          rm -f dist/traductor-flotante.zip
+          cd extension && zip -qr ../dist/traductor-flotante.zip . -x "*.DS_Store"
+          ls -la ../dist
+
+      - name: Guardar en el repositorio
+        run: |
+          git config user.name "traductor-flotante"
+          git config user.email "traductor-flotante@users.noreply.github.com"
+          git add extension/lib dist
+          git diff --cached --quiet || git commit -m "Extensión empaquetada (motor OCR incluido)"
+          git pull --rebase
+          git push
