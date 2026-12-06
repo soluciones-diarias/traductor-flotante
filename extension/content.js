@@ -7,7 +7,7 @@
 
   // =============================================================== configuración
   const HOST = location.hostname;
-  const CONF_DEF = { idioma: "es", idiomaOCR: "eng", idiomaVoz: "en-US", verOriginal: false, numVoces: 2, estiloSubs: "ordenado", motor: "auto", siempre: [], ocultos: [], visible: true };
+  const CONF_DEF = { idioma: "es", idiomaOCR: "eng", idiomaVoz: "en-US", verOriginal: false, numVoces: 2, estiloSubs: "ordenado", motorVoz: "chrome", motor: "auto", siempre: [], ocultos: [], visible: true };
   let conf = { ...CONF_DEF };
   const IDIOMAS = [["es", "Español"], ["en", "Inglés"], ["pt", "Portugués"], ["fr", "Francés"], ["it", "Italiano"],
     ["de", "Alemán"], ["ja", "Japonés"], ["ko", "Coreano"], ["zh", "Chino"], ["ru", "Ruso"]];
@@ -41,25 +41,32 @@
     } catch (e) { return null; }
   }
 
-  async function traductorChrome(origen, destino) {
+  function traductorChrome(origen, destino) {
     const clave = origen + ">" + destino;
     if (traductores.has(clave)) return traductores.get(clave);
-    if (!("Translator" in self) || chromeDeshabilitado) return null;
-    const opciones = { sourceLanguage: origen, targetLanguage: destino };
-    const disp = await Translator.availability(opciones).catch(() => "unavailable");
-    if (disp === "unavailable") return null;
-    const t = await Translator.create({
-      ...opciones,
-      monitor(m) {
-        m.addEventListener("downloadprogress", e => {
-          const pct = Math.round((e.loaded || 0) * 100);
-          if (pct < 100) aviso(`Descargando el idioma (${pct}%)… solo la primera vez`, 4000);
-        });
-      },
-    });
-    traductores.set(clave, t);
-    return t;
+    if (!("Translator" in self) || chromeDeshabilitado) return Promise.resolve(null);
+    const promesa = (async () => {
+      const opciones = { sourceLanguage: origen, targetLanguage: destino };
+      const disp = await Translator.availability(opciones).catch(() => "unavailable");
+      if (disp === "unavailable") return null;
+      return Translator.create({
+        ...opciones,
+        monitor(m) {
+          m.addEventListener("downloadprogress", e => {
+            const pct = Math.round((e.loaded || 0) * 100);
+            if (pct < 100) aviso(`Descargando el idioma (${pct}%)… solo la primera vez`, 4000);
+          });
+        },
+      });
+    })().catch(e => { traductores.delete(clave); throw e; });
+    traductores.set(clave, promesa);
+    return promesa;
   }
+
+  // Traducción con tiempo máximo (para subtítulos: si tarda, se muestra el original)
+  let limiteTrad = 3000;   // baja a 0,4 s mientras el traductor esté bloqueado (ej. descargando el idioma)
+  const conLimite = (promesa, ms) => Promise.race([promesa, new Promise((_, rej) => setTimeout(() => rej(new Error("lento")), Math.min(ms, limiteTrad)))])
+    .then(r => { limiteTrad = 3000; return r; }, e => { if (e.message === "lento") limiteTrad = 400; throw e; });
 
   // Traduce una lista de textos. "pista" = idioma de origen si ya se conoce (ej. OCR).
   async function traducirLote(textos, pista) {
@@ -795,7 +802,7 @@
     const seq = final ? ++convSeq : convSeq + 0.5;
     const hablante = modoVoces ? hablanteDe(final) : null;
     let trad = texto;
-    try { [trad] = await traducirLote([texto], conf.idiomaVoz.split("-")[0]); } catch (e) { }
+    try { [trad] = await conLimite(traducirLote([texto], conf.idiomaVoz.split("-")[0]), 3000); } catch (e) { }
     if (vozActiva) mostrarConversacion(videoVoz, { seq, texto: trad, original: texto, parcial: !final, hablante });
   }
   function programarParcial(texto) {
@@ -807,8 +814,88 @@
     }, 350);
   }
 
+  // ---------- motor de voz LOCAL (WhisperLiveKit en tu PC: puntuación real y hablantes)
+  let grabador = null, wlkVistas = 0, wlkUltimoHab = 1, forzarChrome = false, colaEnvio = Promise.resolve();
+  const usarLocal = () => conf.motorVoz === "local" && !forzarChrome;
+
+  function partirFrase(texto) {
+    const pal = texto.split(/\s+/).filter(Boolean);
+    if (pal.length <= 14) return [texto];
+    const piezas = []; let off = 0;
+    while (pal.length - off > 14) { const c = puntoDeCorte(pal.slice(off), 10); piezas.push(pal.slice(off, off + c).join(" ")); off += c; }
+    piezas.push(pal.slice(off).join(" "));
+    return piezas;
+  }
+  async function mostrarFraseLocal(texto, hab, final) {
+    const piezas = final ? partirFrase(texto) : [texto];
+    for (const p of piezas) {
+      const seq = final ? ++convSeq : convSeq + 0.5;
+      let t = p;
+      try { [t] = await conLimite(traducirLote([p], conf.idiomaVoz.split("-")[0]), 3000); } catch (e) { }
+      if (vozActiva) mostrarConversacion(videoVoz, { seq, texto: t, original: p, parcial: !final, hablante: modoVoces ? (hab || 1) : null });
+    }
+  }
+  function procesarWLK(d) {
+    if (!vozActiva || !usarLocal() || !d) return;
+    if (d.type === "config" || d.type === "ready_to_stop") return;
+    if (d.type === "error" || d.error) { aviso("⚠️ Motor local: " + (d.error || "error"), 6000); return; }
+    const lineas = (d.lines || []).filter(l => l.speaker !== -2 && (l.text || "").trim());
+    if (!lineas.length && !d.buffer_transcription) return;
+    huboResultados = true; tUltimoResultado = Date.now();
+    const completas = []; let pendiente = "", pendHab = wlkUltimoHab;
+    lineas.forEach((l, i) => {
+      const frases = (l.text.trim().match(/[^.!?…]+[.!?…]+["')\]»]*|[^.!?…]+$/g) || []).map(s => s.trim()).filter(Boolean);
+      const ultima = i === lineas.length - 1;
+      frases.forEach((f, k) => {
+        const terminada = /[.!?…]["')\]»]*$/.test(f) || !ultima;    // las líneas anteriores ya están cerradas
+        if (terminada) completas.push({ texto: f, hab: l.speaker });
+        else { pendiente = f; pendHab = l.speaker; }
+      });
+    });
+    if (completas.length < wlkVistas) wlkVistas = completas.length;   // el motor corrigió frases anteriores
+    for (let i = wlkVistas; i < completas.length; i++) { mostrarFraseLocal(completas[i].texto, completas[i].hab, true); wlkUltimoHab = completas[i].hab; }
+    wlkVistas = completas.length;
+    const enCurso = [pendiente, d.buffer_transcription || ""].join(" ").replace(/\s+/g, " ").trim();
+    if (!ordenadoGlobal() && enCurso) mostrarFraseLocal(enCurso, pendHab, false);
+  }
+  const ordenadoGlobal = () => conf.estiloSubs !== "inmediato";
+
+  async function iniciarLocal() {
+    wlkVistas = 0; wlkUltimoHab = 1;
+    const r = await enviar({ tipo: "wlk-inicio", idioma: conf.idiomaVoz.split("-")[0] });
+    if (r && r.ok === false) { errorLocal(r.error); return; }
+    const tipos = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"];
+    const mt = tipos.find(t => self.MediaRecorder && MediaRecorder.isTypeSupported(t));
+    try {
+      grabador = new MediaRecorder(new MediaStream([pistaVoz]), mt ? { mimeType: mt, audioBitsPerSecond: 48000 } : undefined);
+    } catch (e) { errorLocal("No se pudo grabar el audio del video: " + e.message); return; }
+    grabador.ondataavailable = ev => {
+      if (!ev.data || !ev.data.size) return;
+      // enviar en orden estricto (el motor recibe un único flujo de audio continuo)
+      colaEnvio = colaEnvio.then(async () => {
+        const b = new Uint8Array(await ev.data.arrayBuffer());
+        let s = ""; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+        try { chrome.runtime.sendMessage({ tipo: "wlk-audio", datos: btoa(s) }, () => void chrome.runtime.lastError); } catch (e) { }
+      });
+    };
+    grabador.start(250);
+  }
+  function detenerLocal() {
+    if (grabador) { try { grabador.stop(); } catch (e) { } grabador = null; }
+    enviar({ tipo: "wlk-fin" });
+  }
+  function errorLocal(motivo) {
+    if (!vozActiva || forzarChrome) return;
+    const modo = modoVoces;
+    aviso(`⚠️ ${motivo || "El motor local no responde."} Uso el motor de Chrome mientras tanto.<br>Para el motor local: ejecuta <b>Iniciar_Subtitulos.bat</b> (Música › SubtitulosIA).`, 9000, true);
+    desactivarVoz(true);
+    forzarChrome = true;              // dura hasta que apagues y vuelvas a encender 🎤/👥
+    activarVoz(null, modo);
+  }
+
   async function iniciarReconocimiento() {
     if (!vozActiva || !pistaVoz || pistaVoz.readyState !== "live") return;
+    if (usarLocal()) return iniciarLocal();
     rec = new SR();
     rec.lang = conf.idiomaVoz;
     rec.continuous = true;
@@ -887,8 +974,8 @@
 
   async function activarVoz(flujo, voces = ultimoModoVoces) {
     modoVoces = ultimoModoVoces = !!voces;
-    if (!SR) { aviso("Tu navegador no tiene reconocimiento de voz. Usa el Subtitulado instantáneo de Chrome (⚙️).", 6000); return; }
-    if (!("processLocally" in SR.prototype)) {
+    if (!SR && !usarLocal()) { aviso("Tu navegador no tiene reconocimiento de voz. Usa el Subtitulado instantáneo de Chrome (⚙️).", 6000); return; }
+    if (!usarLocal() && !("processLocally" in SR.prototype)) {
       aviso("Tu Chrome necesita actualizarse para escuchar videos (chrome://settings/help). Mientras tanto usa el Subtitulado instantáneo (⚙️).", 8000, true);
       return;
     }
@@ -919,8 +1006,8 @@
     vozActiva = true; huboResultados = false; avisoPlanB = false; tUltimoResultado = Date.now();
     convHist = []; convParcial = null;
     actualizarEstado();
-    if (modoVoces) { inicioTramo = Date.now(); iniciarAnalisis(pistaVoz); }
-    aviso(`${modoVoces ? `👥 Separando ${conf.numVoces} voces` : "🎤 Escuchando el video"} (${conf.idiomaVoz.split("-")[0]} → ${conf.idioma})…`, 3000);
+    if (modoVoces && !usarLocal()) { inicioTramo = Date.now(); iniciarAnalisis(pistaVoz); }
+    aviso(`${usarLocal() ? "🖥️ Motor local · " : ""}${modoVoces ? (usarLocal() ? "👥 Separando voces" : `👥 Separando ${conf.numVoces} voces`) : "🎤 Escuchando el video"} (${conf.idiomaVoz.split("-")[0]} → ${conf.idioma})…`, 3000);
     iniciarReconocimiento();
     clearInterval(vigilante);
     vigilante = setInterval(() => {
@@ -929,6 +1016,7 @@
       const sonando = videoVoz instanceof HTMLMediaElement ? !videoVoz.paused && !videoVoz.muted && videoVoz.volume > 0 : true;
       if (!huboResultados && sonando && Date.now() - tUltimoResultado > 20000 && !avisoPlanB && !flujoPestana) {
         avisoPlanB = true;
+        if (usarLocal()) { aviso("El motor local aún no devuelve texto. Si es la primera vez puede estar cargando el modelo (1-2 min). Revisa <b>Estado_Subtitulos.bat</b>.", 9000, true); return; }
         aviso("¿No aparecen subtítulos? Este sitio puede bloquear el audio del video. Prueba con <b>Alt+V</b> (escucha toda la pestaña) o revisa el idioma del audio en ⚙️.", 9000, true);
       }
     }, 2000);
@@ -936,9 +1024,11 @@
 
   function desactivarVoz(silencio) {
     vozActiva = false; modoVoces = false; actualizarEstado();
+    if (!silencio) forzarChrome = false;
     detenerAnalisis();
     clearInterval(vigilante); clearTimeout(tParcial); tParcial = null;
     if (rec) { rec.onend = null; try { rec.abort(); } catch (e) { } rec = null; }
+    if (grabador) detenerLocal();
     if (flujoPestana) { flujoPestana.getTracks().forEach(t => t.stop()); flujoPestana = null; }
     if (ctxAudio) { ctxAudio.close().catch(() => {}); ctxAudio = null; }
     pistaVoz = null;
@@ -1065,6 +1155,11 @@
       <select id="m-ocr">${opcionesIdioma(IDIOMAS_OCR, conf.idiomaOCR)}</select>
       <label>Idioma del audio (videos sin subtítulos)</label>
       <select id="m-voz">${opcionesIdioma(IDIOMAS_VOZ, conf.idiomaVoz)}</select>
+      <label>Motor de voz (videos sin subtítulos)</label>
+      <select id="m-motorvoz">
+        <option value="chrome">Chrome (rápido, sin instalar nada)</option>
+        <option value="local">Servidor local (WhisperLiveKit: puntuación real y hablantes)</option>
+      </select>
       <label>Estilo de subtítulos (videos sin subtítulos)</label>
       <select id="m-estilo">
         <option value="ordenado">Ordenado: frases completas (como YouTube)</option>
@@ -1169,6 +1264,10 @@
   opVoces.querySelector(".etq").addEventListener("click", e => { e.stopPropagation(); clicVoces(); });
   function clicVoces() {
     if (vozActiva && modoVoces) { desactivarVoz(); setTimeout(() => abrirOpciones(false), 350); return; }
+    if (usarLocal()) {                // el motor local detecta solo cuántas personas hablan
+      if (vozActiva) desactivarVoz(true);
+      activarVoz(null, true); setTimeout(() => abrirOpciones(false), 350); return;
+    }
     selN.textContent = conf.numVoces;
     opVoces.classList.toggle("eligiendo");
   }
@@ -1215,6 +1314,11 @@
   });
   $("m-voz").addEventListener("change", e => { conf.idiomaVoz = e.target.value; guardarConf(); if (vozActiva) { const v = modoVoces; desactivarVoz(true); activarVoz(null, v); } });
   $("m-motor").addEventListener("change", e => { conf.motor = e.target.value; chromeDeshabilitado = false; cache.clear(); guardarConf(); });
+  $("m-motorvoz").addEventListener("change", e => {
+    conf.motorVoz = e.target.value; guardarConf();
+    if (vozActiva) { const v = modoVoces; desactivarVoz(true); activarVoz(null, v); }
+    if (conf.motorVoz === "local") aviso("Motor local: ejecuta <b>Iniciar_Subtitulos.bat</b> (Música › SubtitulosIA) antes de usar 🎤 o 👥.", 5000, true);
+  });
   $("m-estilo").addEventListener("change", e => { conf.estiloSubs = e.target.value; guardarConf(); });
   $("m-nvoces").addEventListener("change", e => { conf.numVoces = Number(e.target.value); guardarConf(); if (vozActiva && modoVoces) { desactivarVoz(true); activarVoz(null, true); } });
   $("m-original").addEventListener("change", e => { conf.verOriginal = e.target.checked; guardarConf(); });
@@ -1237,6 +1341,8 @@
     if (msg.tipo === "alternar-imagenes") alternarImagenes();
     if (msg.tipo === "voz-pestana" && msg.streamId) vozDesdePestana(msg.streamId);
     if (msg.tipo === "voz-error") aviso("⚠️ " + msg.error, 6000);
+    if (msg.tipo === "wlk-datos") procesarWLK(msg.datos);
+    if (msg.tipo === "wlk-error") errorLocal(msg.error);
     if (msg.tipo === "traducir-imagen") {
       const img = [...document.images].find(i => (i.currentSrc || i.src) === msg.src);
       if (img) { estadoImg.delete(img); encolarImagen(img, true); aviso("Leyendo la imagen…", 2000); }
@@ -1255,7 +1361,7 @@
     conf = { ...CONF_DEF, ...c };
     $("m-idioma").value = conf.idioma; $("m-ocr").value = conf.idiomaOCR; $("m-motor").value = conf.motor;
     $("m-voz").value = conf.idiomaVoz; $("m-original").checked = !!conf.verOriginal;
-    $("m-estilo").value = conf.estiloSubs; $("m-nvoces").value = String(conf.numVoces);
+    $("m-estilo").value = conf.estiloSubs; $("m-motorvoz").value = conf.motorVoz; $("m-nvoces").value = String(conf.numVoces);
     $("m-siempre").checked = conf.siempre.includes(HOST);
     const p = posiciones[HOST];
     colocar(p ? p.x * innerWidth : innerWidth - 64, p ? p.y * innerHeight : innerHeight * 0.7);

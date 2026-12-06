@@ -61,6 +61,68 @@ async function traducirGoogle(textos, destino, origen = "auto") {
   return { traducciones: resultado, origen: detectado };
 }
 
+// ------------------------------------------------------------ motor de voz local (WhisperLiveKit)
+// Una conexión por pestaña a ws://127.0.0.1:8000/asr. El audio llega de la pestaña en
+// fragmentos webm/opus (base64) y las transcripciones vuelven a esa pestaña.
+const sesionesWLK = new Map();
+const PUERTO_WLK = 8000;
+
+function avisarTab(tabId, msg) {
+  try { chrome.tabs.sendMessage(tabId, msg, () => void chrome.runtime.lastError); } catch (e) { }
+}
+
+function wlkFin(tabId) {
+  const s = sesionesWLK.get(tabId);
+  if (!s) return;
+  sesionesWLK.delete(tabId);
+  try { if (s.ws.readyState === WebSocket.OPEN) s.ws.send(new Uint8Array(0)); } catch (e) { }
+  setTimeout(() => { try { s.ws.close(); } catch (e) { } }, 1500);
+}
+
+function wlkInicio(tabId, idioma) {
+  return new Promise(resolver => {
+    wlkFin(tabId);
+    const q = idioma && idioma !== "auto" ? `?language=${encodeURIComponent(idioma)}` : "";
+    let ws;
+    try { ws = new WebSocket(`ws://127.0.0.1:${PUERTO_WLK}/asr${q}`); }
+    catch (e) { resolver({ ok: false, error: "No se pudo conectar con el motor local." }); return; }
+    ws.binaryType = "arraybuffer";
+    const s = { ws, cola: [], respondido: false };
+    sesionesWLK.set(tabId, s);
+    const responder = r => { if (!s.respondido) { s.respondido = true; resolver(r); } };
+    const espera = setTimeout(() => responder({ ok: false, error: "El motor local no responde (¿está encendido?)." }), 6000);
+    ws.onopen = () => {
+      s.abierto = true;
+      clearTimeout(espera); responder({ ok: true });
+      s.cola.forEach(b => ws.send(b)); s.cola = [];
+    };
+    ws.onmessage = e => {
+      if (typeof e.data !== "string") return;
+      try { avisarTab(tabId, { tipo: "wlk-datos", datos: JSON.parse(e.data) }); } catch (er) { }
+    };
+    ws.onerror = () => { clearTimeout(espera); responder({ ok: false, error: "El motor local no está encendido." }); };
+    ws.onclose = ev => {
+      clearTimeout(espera);
+      if (sesionesWLK.get(tabId) === s) {
+        sesionesWLK.delete(tabId);
+        // solo avisar si la conexión había funcionado (si nunca abrió, ya se respondió el error)
+        if (s.abierto && ev.code !== 1000) avisarTab(tabId, { tipo: "wlk-error", error: "Se perdió la conexión con el motor local." });
+      }
+      responder({ ok: false, error: "El motor local no está encendido." });
+    };
+  });
+}
+
+function wlkAudio(tabId, b64) {
+  const s = sesionesWLK.get(tabId);
+  if (!s) return;
+  const bin = atob(b64), bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  if (s.ws.readyState === WebSocket.OPEN) s.ws.send(bytes); else s.cola.push(bytes);
+}
+
+chrome.tabs.onRemoved.addListener(tabId => wlkFin(tabId));
+
 // ------------------------------------------------------------ mensajes
 chrome.runtime.onMessage.addListener((msg, sender, responder) => {
   if (msg.destino === "offscreen") return false; // lo atiende el documento offscreen
@@ -82,6 +144,13 @@ chrome.runtime.onMessage.addListener((msg, sender, responder) => {
     })();
     return true;
   }
+
+  if (msg.tipo === "wlk-inicio" && sender.tab) {
+    wlkInicio(sender.tab.id, msg.idioma).then(responder);
+    return true;
+  }
+  if (msg.tipo === "wlk-audio" && sender.tab) { wlkAudio(sender.tab.id, msg.datos); return false; }
+  if (msg.tipo === "wlk-fin" && sender.tab) { wlkFin(sender.tab.id); responder({ ok: true }); return false; }
 
   if (msg.tipo === "abrir-subtitulos-chrome") {
     chrome.tabs.create({ url: "chrome://settings/accessibility" });

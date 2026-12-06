@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Traductor Flotante",
   "short_name": "Traductor",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Bolita flotante que traduce cualquier página mientras deslizas, el texto de las imágenes y los subtítulos de los videos.",
   "icons": {
     "16": "icons/icon16.png",
