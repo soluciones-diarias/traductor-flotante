@@ -495,6 +495,7 @@
     .linea { display: inline-block; max-width: 92%; background: rgba(8,8,8,.84); color: #fff; border-radius: 9px; padding: 5px 14px 6px;
       font: 600 clamp(15px, 2.1vw, 28px)/1.3 "Segoe UI", system-ui, sans-serif; text-shadow: 0 1px 2px #000; }
     .linea.parcial { color: #e5e7eb; }
+    .txt { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
     .orig { display: block; margin-top: 3px; font: 500 clamp(11px, 1.2vw, 15px)/1.3 "Segoe UI", system-ui, sans-serif; color: #cbd5e1; opacity: .9; }
   </style><div class="caja" id="caja"><span class="linea" id="linea"></span></div>`);
   const subsCaja = subsSombra.getElementById("caja"), subsLinea = subsSombra.getElementById("linea");
@@ -503,14 +504,15 @@
 
   function mostrarSubtitulo(video, texto, original, parcial) {
     videoSubs = video;
-    subsLinea.textContent = texto;
+    subsLinea.textContent = "";
+    const tx = document.createElement("span"); tx.className = "txt"; tx.textContent = texto; subsLinea.appendChild(tx);
     subsLinea.classList.toggle("parcial", !!parcial);
     if (original && conf.verOriginal) {
       const o = document.createElement("span"); o.className = "orig"; o.textContent = original; subsLinea.appendChild(o);
     }
     subsCaja.classList.add("ver");
     clearTimeout(tOcultarSub);
-    tOcultarSub = setTimeout(ocultarSubtitulo, parcial ? 6000 : 4500);
+    tOcultarSub = setTimeout(ocultarSubtitulo, parcial ? 3500 : 3000);
     seguirVideo();
   }
   function ocultarSubtitulo() { subsCaja.classList.remove("ver"); }
@@ -617,6 +619,41 @@
     return vids[0] || null;
   }
 
+  // ---- frases cortas y puntuación deducida
+  const MAX_PALABRAS = 9;
+  const CORTES = new Set(["and", "but", "so", "because", "then", "that", "which", "or", "when", "if", "while", "after", "before",
+    "y", "pero", "entonces", "porque", "que", "o", "cuando", "si", "mientras", "luego", "e", "mas", "ou", "mais", "et", "mais", "und", "aber"]);
+  function puntoDeCorte(pal) {
+    for (let i = MAX_PALABRAS; i >= MAX_PALABRAS - 4 && i > 2; i--) if (CORTES.has((pal[i] || "").toLowerCase())) return i;
+    return MAX_PALABRAS;
+  }
+  const PREGUNTA = {
+    en: /^(what|why|how|where|who|whom|whose|when|which|is|are|am|was|were|do|does|did|can|could|would|will|should|shall|may|might|have|has|had|isn't|aren't|don't|doesn't|didn't|can't|won't|wouldn't|shouldn't|haven't|hasn't|right|really)\b|\b(right|okay|ok|isn't it|don't you|aren't you)$/i,
+    es: /^(qu[ée]|por qu[ée]|c[óo]mo|d[óo]nde|qui[ée]n(es)?|cu[áa]ndo|cu[áa]l(es)?|cu[áa]nto|en serio|verdad)\b|\b(verdad|no|cierto)$/i,
+    pt: /^(o que|por que|como|onde|quem|quando|qual|quanto|sério)\b/i,
+    fr: /^(quoi|pourquoi|comment|où|qui|quand|quel|quelle|est-ce)\b/i,
+    it: /^(cosa|perché|come|dove|chi|quando|quale|quanto)\b/i,
+    de: /^(was|warum|wie|wo|wer|wann|welche|ist|sind|hast|kannst)\b/i,
+  };
+  const EXCLAMA = {
+    en: /^(wow|whoa|oh my god|oh my gosh|omg|oh no|oh yeah|surprise|amazing|awesome|incredible|unbelievable|no way|yes|yay|hey|congratulations|happy birthday|watch out|look out|help|stop|come on|let's go|holy|damn|thank you so much|i love it|i love you|perfect|great|nice|cool|oops|ouch)\b/i,
+    es: /^(sorpresa|guau|wow|vaya|incre[íi]ble|vamos|ay|cuidado|ayuda|felicidades|no puede ser|qu[ée] bien|genial|perfecto|bravo|hola|gracias|dios m[íi]o|basta|para|ojo)\b/i,
+    pt: /^(surpresa|nossa|uau|incrível|vamos|cuidado|socorro|parabéns|que legal|meu deus)\b/i,
+    fr: /^(surprise|waouh|incroyable|attention|au secours|félicitations|allez|mon dieu)\b/i,
+    it: /^(sorpresa|wow|incredibile|attenzione|aiuto|congratulazioni|andiamo|mamma mia)\b/i,
+    de: /^(überraschung|wow|unglaublich|achtung|hilfe|glückwunsch|los geht's|mein gott)\b/i,
+  };
+  function puntuar(texto, cierre, inicio = true) {
+    let s = texto.trim();
+    if (!s) return s;
+    if (inicio) s = s.charAt(0).toUpperCase() + s.slice(1);
+    if (!cierre || /[.!?…]$/.test(s)) return s;
+    const l = conf.idiomaVoz.split("-")[0];
+    if (PREGUNTA[l] && PREGUNTA[l].test(s)) return s + "?";
+    if (EXCLAMA[l] && (EXCLAMA[l].test(s) || s.split(/\s+/).length <= 2 && EXCLAMA[l].test(s.split(/\s+/)[0]))) return s + "!";
+    return s + ".";
+  }
+
   async function traducirYMostrar(texto, final) {
     if (!texto) return;
     try {
@@ -630,7 +667,7 @@
     tParcial = setTimeout(() => {
       tParcial = null;
       if (parcialPendiente && parcialPendiente !== parcialMostrado) { parcialMostrado = parcialPendiente; traducirYMostrar(parcialPendiente, false); }
-    }, 450);
+    }, 350);
   }
 
   async function iniciarReconocimiento() {
@@ -644,15 +681,36 @@
       if (disp === "available") rec.processLocally = true;
       else if (disp === "downloadable") SR.install({ langs: [conf.idiomaVoz], processLocally: true }).catch(() => {});
     } catch (e) { /* sin modo local: usa el servicio de Google */ }
+    // offset = palabras de cada resultado ya mostradas como frase cerrada
+    const offsets = new Map(), iniciosOracion = new Set();
+    let ultimoIdx = -1, mostradasEnIdx = 0, tUltimo = 0;
     rec.onresult = e => {
-      tUltimoResultado = Date.now(); huboResultados = true;
-      let fin = "", parcial = "";
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        const r = e.results[i];
-        if (r.isFinal) fin += r[0].transcript; else parcial += r[0].transcript;
+      const ahora = Date.now();
+      huboResultados = true;
+      for (let j = e.resultIndex; j < e.results.length; j++) {
+        const r = e.results[j];
+        const pal = r[0].transcript.trim().split(/\s+/).filter(Boolean);
+        let off = Math.min(offsets.get(j) || 0, pal.length);
+        // pausa larga dentro del mismo resultado: lo ya mostrado cuenta como frase terminada
+        if (j === ultimoIdx && ahora - tUltimo > 1300 && mostradasEnIdx > off) { off = Math.min(mostradasEnIdx, pal.length); iniciosOracion.add(j + ":" + off); }
+        let resto = pal.slice(off);
+        const inicioOracion = () => off === 0 || iniciosOracion.has(j + ":" + off);
+        while (resto.length > MAX_PALABRAS + 2) {                 // frase demasiado larga: cortar
+          const corte = puntoDeCorte(resto);
+          traducirYMostrar(puntuar(resto.slice(0, corte).join(" "), false, inicioOracion()), true);
+          off += corte; resto = pal.slice(off);
+        }
+        if (r.isFinal) {
+          if (resto.length) traducirYMostrar(puntuar(resto.join(" "), true, inicioOracion()), true);
+          off = pal.length;
+          parcialPendiente = ""; parcialMostrado = "";
+        } else if (resto.length) {
+          programarParcial(puntuar(resto.join(" "), false, inicioOracion()));
+        }
+        offsets.set(j, off);
+        ultimoIdx = j; mostradasEnIdx = off + (r.isFinal ? 0 : resto.length);
       }
-      if (fin.trim()) { parcialPendiente = ""; parcialMostrado = ""; traducirYMostrar(fin.trim(), true); }
-      else if (parcial.trim()) programarParcial(parcial.trim());
+      tUltimo = ahora; tUltimoResultado = ahora;
     };
     rec.onerror = e => {
       if (["not-allowed", "service-not-allowed", "audio-capture"].includes(e.error)) {
